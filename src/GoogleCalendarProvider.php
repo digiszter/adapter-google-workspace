@@ -1,0 +1,283 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SchoolOsAdapter\GoogleWorkspace;
+
+use DateTimeImmutable;
+use DateTimeZone;
+use Psr\Log\LoggerInterface;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarChanges;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarProvider;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarRef;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarRefusal;
+use SchoolOs\ModuleApi\Integration\OutboundFailure;
+use SchoolOs\ModuleApi\Integration\OutboundHttp;
+use SchoolOs\ModuleApi\Integration\Outcome;
+use SchoolOs\ModuleApi\Settings\Settings;
+
+/**
+ * The `core.calendar` provider on Google Calendar ({@see CalendarProvider}; the mapping: {@see EventMapping}, the calls:
+ * {@see CalendarApi}). A shared calendar is addressed by its id, a person's calendar by their address (written in their
+ * name through the token grant's delegation).
+ *
+ * - create: the event goes in at its derived id; if the id is taken (409), the event there is read: the owner's own
+ *   event of the key (a cancelled one too), or a former writer's event of the key ({@see EventMapping::ownership()}),
+ *   is taken over and written again without notifying anyone; anything else there is refused (`forbidden`), and the
+ *   remains of a moved event are `gone`;
+ * - update and delete: only an event at its owner's and key's id; the event is read first (its owner, its version, the
+ *   properties to remove), and the write is conditional on the etag (412: `conflict`);
+ * - a write to a calendar outside `writable` is refused before any request;
+ * - an invitation goes out only with `$notify` and guests (`sendUpdates=all`); a delete never notifies;
+ * - `changes()` and `series()` are not offered (`unsupported`).
+ */
+final class GoogleCalendarProvider implements CalendarProvider
+{
+    private readonly CalendarApi $api;
+    private readonly EventMapping $mapping;
+    /** @var list<string> */
+    private readonly array $writable;
+
+    public function __construct(OutboundHttp $http, Settings $settings, private readonly LoggerInterface $log)
+    {
+        $this->api = new CalendarApi($http, $settings->string('api_url'), $settings->string('instance'), $settings->string('shared_account'));
+        $zone = $settings->string('zone');
+        $this->mapping = new EventMapping(in_array($zone, DateTimeZone::listIdentifiers(), true) ? $zone : 'UTC', $settings->string('id_namespace'),
+            $settings->string('legacy_marker'), $settings->string('muted_color'), $settings->string('strong_color'));
+        $writable = $settings->get('writable');
+        $this->writable = array_values(array_filter(is_array($writable) ? $writable : [], 'is_string'));
+    }
+
+    public function managed(CalendarRef $calendar, string $owner, DateTimeImmutable $from, DateTimeImmutable $to): array
+    {
+        $events = [];
+        foreach ($this->api->list($calendar, ['privateExtendedProperty' => EventMapping::OWNER.'='.$owner, 'singleEvents' => 'true'] + self::window($from, $to)) as $stored) {
+            $ownership = $this->mapping->ownership($stored);
+            $event = $ownership !== null && $ownership[0] === $owner ? $this->mapping->event($stored, $ownership) : null;
+            if ($event !== null && $event->isLive()) {
+                $events[] = $event;
+            }
+        }
+        return $events;
+    }
+
+    public function events(CalendarRef $calendar, DateTimeImmutable $from, DateTimeImmutable $to): array
+    {
+        $events = [];
+        $skipped = 0;
+        foreach ($this->api->list($calendar, ['singleEvents' => 'true'] + self::window($from, $to)) as $stored) {
+            $event = $this->mapping->event($stored, $this->mapping->ownership($stored));
+            if ($event === null) {
+                $skipped++;
+            } elseif ($event->isLive()) {
+                $events[] = $event;
+            }
+        }
+        if ($skipped > 0) {
+            $this->log->info('Calendar events without a usable time were skipped', ['count' => $skipped]);
+        }
+        return $events;
+    }
+
+    public function find(CalendarRef $calendar, string $owner, string $key): ?CalendarEvent
+    {
+        $stored = $this->stored($calendar, $this->mapping->id($owner, $key));
+        if ($stored === null) {
+            return null;
+        }
+        if (EventMapping::movedAway($stored)) {
+            return $this->mapping->event($stored, [$owner, $key]);
+        }
+        $ownership = $this->mapping->ownership($stored, $owner, $key);
+        return $ownership === [$owner, $key] ? $this->mapping->event($stored, $ownership) : null;
+    }
+
+    public function create(CalendarRef $calendar, CalendarEvent $event, bool $notify): CalendarEvent
+    {
+        [$owner, $key] = $this->writableEvent($calendar, $event);
+        $id = $this->mapping->id($owner, $key);
+        $body = ['id' => $id] + $this->mapping->fields($event, CalendarEvent::FIELDS, false)
+            + ['extendedProperties' => ['private' => array_filter($this->mapping->properties($event), static fn (?string $v): bool => $v !== null)]];
+        [$status, $data] = $this->api->call($calendar, 'POST', $this->api->events($calendar), ['sendUpdates' => self::updates($event, $notify)], $body);
+        if ($status === 200) {
+            return $this->read($data, [$owner, $key]);
+        }
+        if ($status !== 409) {
+            throw $this->refusal($status, 'create');
+        }
+        // the id is taken: the owner's event of the key (a cancelled one too) or a former writer's is taken over, nothing else
+        $stored = $this->stored($calendar, $id);
+        if ($stored === null) {
+            throw new OutboundFailure(Outcome::transient('the event\'s id is taken, but no event is there (yet)'));
+        }
+        if (EventMapping::movedAway($stored)) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event was moved to another calendar');
+        }
+        if ($this->mapping->ownership($stored, $owner, $key) !== [$owner, $key]) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'another event holds the key\'s id');
+        }
+        return $this->patch($calendar, $id, $stored, $event, CalendarEvent::FIELDS, false, true);
+    }
+
+    public function update(CalendarRef $calendar, CalendarEvent $event, array $fields, bool $notify): CalendarEvent
+    {
+        [$owner, $key] = $this->writableEvent($calendar, $event);
+        $stored = $this->ownStored($calendar, $event, $owner, $key);
+        if ($event->version !== null && Json::string($stored['etag'] ?? null) !== $event->version) {
+            throw new CalendarRefusal(CalendarRefusal::CONFLICT, 'the event changed since it was read');
+        }
+        return $this->patch($calendar, (string) $event->id, $stored, $event, $fields, $notify, false);
+    }
+
+    public function delete(CalendarRef $calendar, CalendarEvent $event): void
+    {
+        [$owner, $key] = $this->writableEvent($calendar, $event);
+        $stored = $event->id === $this->mapping->id($owner, $key) ? $this->stored($calendar, $event->id) : null;
+        if ($stored === null || ($stored['status'] ?? null) === 'cancelled' && !EventMapping::movedAway($stored)) {
+            if ($event->id !== $this->mapping->id($owner, $key)) {
+                throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'not the owner\'s event of the key');
+            }
+            return;   // already gone: no fault
+        }
+        $stored = $this->ownStored($calendar, $event, $owner, $key, $stored);
+        $etag = Json::string($stored['etag'] ?? null);
+        if ($event->version !== null && $etag !== $event->version) {
+            throw new CalendarRefusal(CalendarRefusal::CONFLICT, 'the event changed since it was read');
+        }
+        [$status] = $this->api->call($calendar, 'DELETE', $this->api->events($calendar, (string) $event->id), ['sendUpdates' => 'none'], null,
+            $etag === '' ? [] : ['If-Match' => $etag]);
+        if (!in_array($status, [200, 204, 404, 410], true)) {
+            throw $this->refusal($status, 'delete');
+        }
+    }
+
+    public function changes(CalendarRef $calendar, ?string $cursor, DateTimeImmutable $from): CalendarChanges
+    {
+        throw new CalendarRefusal(CalendarRefusal::UNSUPPORTED, 'this provider does not read changes');
+    }
+
+    public function series(CalendarRef $calendar, string $seriesId): ?CalendarEvent
+    {
+        throw new CalendarRefusal(CalendarRefusal::UNSUPPORTED, 'this provider does not read series');
+    }
+
+    /**
+     * Writes the named fields and the host's properties over the stored event, conditional on its etag.
+     *
+     * @param array<string,mixed> $stored
+     * @param list<string> $fields
+     */
+    private function patch(CalendarRef $calendar, string $id, array $stored, CalendarEvent $event, array $fields, bool $notify, bool $revive): CalendarEvent
+    {
+        $body = $this->mapping->fields($event, $fields, true) + ['extendedProperties' => ['private' => $this->mapping->properties($event, $stored)]];
+        if ($revive) {
+            $body['status'] = 'confirmed';
+        }
+        $etag = Json::string($stored['etag'] ?? null);
+        [$status, $data] = $this->api->call($calendar, 'PATCH', $this->api->events($calendar, $id),
+            ['sendUpdates' => $revive ? 'none' : self::updates($event, $notify)], $body, $etag === '' ? [] : ['If-Match' => $etag]);
+        if ($status === 200) {
+            return $this->read($data, [(string) $event->owner, (string) $event->key]);
+        }
+        if ($status === 403 && EventMapping::movedAway($this->stored($calendar, $id) ?? [])) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event was moved to another calendar');
+        }
+        throw $this->refusal($status, 'update');
+    }
+
+    /**
+     * The stored owner's event a write names (at its owner's and key's id, theirs).
+     *
+     * @param ?array<string,mixed> $stored read already
+     * @return array<string,mixed>
+     */
+    private function ownStored(CalendarRef $calendar, CalendarEvent $event, string $owner, string $key, ?array $stored = null): array
+    {
+        if ($event->id !== $this->mapping->id($owner, $key)) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'not the owner\'s event of the key');
+        }
+        $stored ??= $this->stored($calendar, $event->id);
+        if ($stored === null) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event is not in the calendar');
+        }
+        if (EventMapping::movedAway($stored)) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event was moved to another calendar');
+        }
+        if ($this->mapping->ownership($stored, $owner, $key) !== [$owner, $key]) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'not the owner\'s event of the key');
+        }
+        return $stored;
+    }
+
+    /**
+     * The owner and key of an event to write, in a calendar it may write.
+     *
+     * @return array{string,string}
+     */
+    private function writableEvent(CalendarRef $calendar, CalendarEvent $event): array
+    {
+        if (!$this->mayWrite($calendar)) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'the installation does not allow writing this calendar');
+        }
+        if ($event->owner === null || $event->key === null) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'only a managed event (with its owner and key) is written');
+        }
+        return [$event->owner, $event->key];
+    }
+
+    private function mayWrite(CalendarRef $calendar): bool
+    {
+        foreach ($this->writable as $allowed) {
+            if (strcasecmp($allowed, $calendar->id) === 0
+                || ($calendar->kind === CalendarRef::PERSONAL && str_starts_with($allowed, '@') && str_ends_with($calendar->id, strtolower($allowed)))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** @return ?array<string,mixed> the event at the id, as stored (a cancelled one too) */
+    private function stored(CalendarRef $calendar, string $id): ?array
+    {
+        [$status, $data] = $this->api->call($calendar, 'GET', $this->api->events($calendar, $id));
+        if ($status === 404 || $status === 410) {
+            return null;
+        }
+        if ($status !== 200) {
+            throw $this->refusal($status, 'read');
+        }
+        return $data;
+    }
+
+    /**
+     * @param array<string,mixed> $data
+     * @param array{string,string} $ownership
+     */
+    private function read(array $data, array $ownership): CalendarEvent
+    {
+        return $this->mapping->event($data, $ownership)
+            ?? throw new OutboundFailure(Outcome::uncertain('the calendar API\'s answer to a write is no event'));
+    }
+
+    private function refusal(int $status, string $what): \Throwable
+    {
+        return match ($status) {
+            403 => new CalendarRefusal(CalendarRefusal::FORBIDDEN, "the calendar refused the $what"),
+            404, 410 => new CalendarRefusal(CalendarRefusal::GONE, 'the event or its calendar is not there'),
+            409, 412 => new CalendarRefusal(CalendarRefusal::CONFLICT, 'the event changed meanwhile'),
+            default => new OutboundFailure(Outcome::permanent("the calendar API answered a $what with $status")),
+        };
+    }
+
+    private static function updates(CalendarEvent $event, bool $notify): string
+    {
+        return $notify && $event->attendees !== [] ? 'all' : 'none';
+    }
+
+    /** @return array{timeMin:string,timeMax:string} */
+    private static function window(DateTimeImmutable $from, DateTimeImmutable $to): array
+    {
+        return ['timeMin' => $from->format(DATE_RFC3339), 'timeMax' => $to->format(DATE_RFC3339)];
+    }
+}

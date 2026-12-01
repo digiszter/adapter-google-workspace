@@ -1,0 +1,61 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "description": "Development dependencies only (CI actions pinned to commits, Composer dev tools). Non-major updates merge themselves once CI passes; a major update waits for a person.",
+  "extends": [
+    "config:recommended",
+    "helpers:pinGitHubActionDigests",
+    ":disableDependencyDashboard"
+  ],
+  "enabledManagers": [
+    "github-actions",
+    "composer"
+  ],
+  "minimumReleaseAge": "14 days",
+  "automerge": true,
+  "platformAutomerge": true,
+  "automergeType": "pr",
+  "rebaseWhen": "conflicted",
+  "packageRules": [
+    {
+      "description": "The module API and its test kit are pinned candidates with checksums (candidates/): raised by hand only. The PHP floor too.",
+      "matchManagers": [
+        "composer"
+      ],
+      "matchDepNames": [
+        "php",
+        "school-os/module-api",
+        "school-os/module-testkit"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The runner image is raised by hand.",
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Non-major updates in one pull request, merged once CI passes.",
+      "matchUpdateTypes": [
+        "minor",
+        "patch",
+        "digest",
+        "pin",
+        "pinDigest"
+      ],
+      "groupName": "development dependencies",
+      "groupSlug": "dev-deps"
+    },
+    {
+      "description": "A major (possibly breaking) update waits for a person's review.",
+      "matchUpdateTypes": [
+        "major"
+      ],
+      "automerge": false,
+      "labels": [
+        "major-update"
+      ]
+    }
+  ]
+}

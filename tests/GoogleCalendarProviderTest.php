@@ -1,0 +1,349 @@
+<?php
+
+declare(strict_types=1);
+
+namespace SchoolOsAdapter\GoogleWorkspace\Tests;
+
+use DateTimeImmutable;
+use PHPUnit\Framework\TestCase;
+use Psr\Log\NullLogger;
+use SchoolOs\ModuleApi\ExternalCalendar\Attendee;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarRef;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarRefusal;
+use SchoolOs\ModuleApi\ExternalCalendar\EventTime;
+use SchoolOs\ModuleApi\Integration\OutboundFailure;
+use SchoolOs\ModuleApi\Integration\Outcome;
+use SchoolOs\ModuleTestkit\CalendarConformance;
+use SchoolOs\ModuleTestkit\FakeSettings;
+use SchoolOsAdapter\GoogleWorkspace\EventMapping;
+use SchoolOsAdapter\GoogleWorkspace\GoogleCalendarProvider;
+use SchoolOsAdapter\GoogleWorkspace\GoogleWorkspaceModule;
+use SchoolOsAdapter\GoogleWorkspace\Tests\Support\FakeGoogleCalendarApi;
+
+/**
+ * The provider against the Google Calendar API in memory: the shared invariants of the port, the ids and the takeover
+ * of a former writer's events (and the way back), the mapping of the fields, and Google's answers.
+ */
+final class GoogleCalendarProviderTest extends TestCase
+{
+    private const SHARED = 'porter@group.calendar.example.test';
+    private const ZONE = 'Europe/Budapest';
+
+    private FakeGoogleCalendarApi $google;
+
+    protected function setUp(): void
+    {
+        $this->google = new FakeGoogleCalendarApi();
+    }
+
+    /** @param array<string,mixed> $settings */
+    private function provider(array $settings = []): GoogleCalendarProvider
+    {
+        return new GoogleCalendarProvider($this->google, FakeSettings::of(new GoogleWorkspaceModule(), $settings + [
+            'api_url' => FakeGoogleCalendarApi::BASE, 'instance' => 'porter', 'writable' => [self::SHARED, '@staff.example.test'], 'zone' => self::ZONE,
+        ]), new NullLogger());
+    }
+
+    /** @return array<string,mixed> the event at the id in the shared calendar, as stored */
+    private function stored(?string $id, string $calendar = self::SHARED): array
+    {
+        return $this->google->events[$calendar][(string) $id] ?? [];
+    }
+
+    private function found(GoogleCalendarProvider $provider, CalendarRef $calendar, string $key): CalendarEvent
+    {
+        $event = $provider->find($calendar, 'porta', $key);
+        $this->assertNotNull($event, $key);
+        return $event;
+    }
+
+    /**
+     * @param array{title?: string, description?: string, busy?: bool, tone?: ?string, attendees?: list<Attendee>, owner?: string,
+     *     properties?: array<string,string>} $changes
+     */
+    private function event(string $key, string $start = '2026-12-07T08:00', array $changes = []): CalendarEvent
+    {
+        $begin = EventTime::at($start, self::ZONE);
+        return (new CalendarEvent('Sample meeting', $begin, EventTime::of($begin->instant()->modify('+90 minutes'), self::ZONE), location: '101',
+            busy: false, owner: 'porta', key: $key))->with($changes);
+    }
+
+    public function testTheSharedInvariantsHoldInASharedAndAPersonalCalendar(): void
+    {
+        $day = new DateTimeImmutable('2026-12-07T12:00:00+01:00');
+        $capabilities = GoogleWorkspaceModule::CAPABILITIES;
+        $invited = fn (): array => $this->google->invited;
+        $this->assertSame([], CalendarConformance::problems($this->provider(), CalendarRef::shared(self::SHARED), $day, $capabilities,
+            CalendarRef::shared('other@group.calendar.example.test'), $invited));
+        $this->assertSame([], CalendarConformance::problems($this->provider(), CalendarRef::personal('teacher@staff.example.test'), $day, $capabilities,
+            CalendarRef::personal('someone@elsewhere.example.test'), $invited));
+        $this->assertSame(['guest@example.org', 'guest@example.org'], $this->google->invited, 'one invitation per calendar, not again on the second create');
+        $this->assertSame([], $this->google->live(self::SHARED), 'it cleaned up');
+    }
+
+    public function testTheTokenIsTheHostsAndTheCallsGoUnderTheBoundInstance(): void
+    {
+        $this->provider(['shared_account' => 'robot@staff.example.test'])->create(CalendarRef::shared(self::SHARED), $this->event('porta|1'), false);
+        $this->provider()->find(CalendarRef::shared(self::SHARED), 'porta', 'porta|1');
+        $this->provider()->find(CalendarRef::personal('Teacher@Staff.example.test'), 'porta', 'porta|1');
+        $this->assertSame(['Bearer {token:robot@staff.example.test}', 'Bearer {token}', 'Bearer {token:teacher@staff.example.test}'],
+            array_map(static fn (array $c): string => $c['headers']['Authorization'], $this->google->calls));
+        $this->assertSame([['core.calendar', 'porter']], array_values(array_unique(array_map(static fn (array $c): array => [$c['function'], $c['instance']],
+            $this->google->calls), SORT_REGULAR)));
+        $this->assertStringStartsWith(FakeGoogleCalendarApi::BASE.'calendars/teacher%40staff.example.test/events/', $this->google->calls[2]['url']);
+    }
+
+    public function testAFormerWritersEventIsTakenOverAtItsIdAndTheWayBackStaysOpen(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $legacyId = 'dg'.sha1('porta|7');
+        $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Old title', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
+            'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'extendedProperties' => ['private' => ['legacy' => 'porta', 'hash' => 'abc']]]);
+        $this->google->put(self::SHARED, ['id' => 'dg'.sha1('porta|8'), 'summary' => 'Other owner', 'start' => ['date' => '2026-12-07'],
+            'end' => ['date' => '2026-12-08'], 'extendedProperties' => ['private' => ['legacy' => 'other']]]);
+        $without = $this->provider();
+        $this->assertNull($without->find($calendar, 'porta', 'porta|7'), 'without the marker setting a former writer\'s event is foreign');
+        try {
+            $without->create($calendar, $this->event('porta|7'), false);
+            $this->fail('a foreign event at the id');
+        } catch (CalendarRefusal $e) {
+            $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason);
+        }
+
+        $provider = $this->provider(['legacy_marker' => 'legacy']);
+        $found = $provider->find($calendar, 'porta', 'porta|7');
+        $this->assertSame([$legacyId, 'porta', 'porta|7', 'Old title', [], CalendarEvent::CONFIRMED],
+            [$found?->id, $found?->owner, $found?->key, $found?->title, $found?->properties, $found?->status], 'the marker is translated to the key');
+        $this->assertSame([], $provider->managed($calendar, 'porta', new DateTimeImmutable('2026-12-07'), new DateTimeImmutable('2026-12-08')),
+            'not listed before it has a key');
+        $this->google->calls = [];
+        $taken = $provider->create($calendar, $this->event('porta|7', changes: ['properties' => ['fingerprint' => 'f1']]), false);
+        $this->assertSame(['POST /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events', 'PATCH /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events/'.$legacyId],
+            $this->google->writes(), 'one insert refused, one write over it: no second event');
+        $this->assertSame([$legacyId, 'Sample meeting', ['fingerprint' => 'f1']], [$taken->id, $taken->title, $taken->properties]);
+        $private = EventMapping::private($this->stored($legacyId));
+        ksort($private);
+        $this->assertSame(['hash' => 'abc', 'legacy' => 'porta', 'sos_key' => 'porta|7', 'sos_owner' => 'porta', 'sos_p_fingerprint' => 'f1'],
+            $private, 'the former marker stays: the former writer finds it again');
+        $this->assertSame(['porta|7'], self::keys($provider->managed($calendar, 'porta', new DateTimeImmutable('2026-12-07'), new DateTimeImmutable('2026-12-08'))));
+        $this->assertNull($provider->find($calendar, 'porta', 'porta|8'), 'another owner\'s former event stays foreign');
+
+        // a new event: at the id the former writer derives from the key, with its marker (it lists by the marker and matches by the id)
+        $new = $provider->create($calendar, $this->event('porta|9'), false);
+        $this->assertSame('dg'.sha1('porta|9'), $new->id);
+        $this->assertSame('porta', EventMapping::private($this->stored($new->id))['legacy'] ?? null);
+        // the former writer takes it back (its own write over the event), and the adapter takes it over again
+        $this->google->put(self::SHARED, ['extendedProperties' => ['private' => ['legacy' => 'porta', 'hash' => 'x']], 'summary' => 'Rewritten']
+            + $this->stored($new->id));
+        $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
+    }
+
+    public function testIdsKeepOwnersApartAndANamespaceKeepsInstallationsApart(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $a = $this->provider()->create($calendar, $this->event('timed', changes: ['owner' => 'first']), false);
+        $b = $this->provider()->create($calendar, $this->event('timed', changes: ['owner' => 'second']), false);
+        $c = $this->provider(['id_namespace' => 'school_b'])->create($calendar, $this->event('porta|7'), false);
+        $this->assertSame(['dg'.sha1('first|timed'), 'dg'.sha1('second|timed'), 'dg'.sha1('school_b|porta|7')], [$a->id, $b->id, $c->id]);
+        foreach ([$a->id, $b->id, $c->id] as $id) {
+            $this->assertMatchesRegularExpression('/^[a-v0-9]{5,1024}$/', (string) $id, 'Google\'s base32hex alphabet');
+        }
+    }
+
+    public function testTheFieldsAreWrittenAndReadInThePortsTerms(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $event = $this->event('porta|1', '2027-03-28T01:30', ['description' => "Line one\nLine two", 'busy' => true, 'tone' => CalendarEvent::MUTED,
+            'attendees' => [new Attendee('guest@example.org')]]);
+        $created = $provider->create($calendar, $event, true);
+        $body = $this->google->calls[0]['body'] ?? [];
+        $this->assertSame([['dateTime' => '2027-03-28T01:30:00', 'timeZone' => self::ZONE], ['dateTime' => '2027-03-28T03:00:00', 'timeZone' => self::ZONE], 'opaque', '8'],
+            [$body['start'], $body['end'], $body['transparency'], $body['colorId']], 'the wall time with its zone (across the clock change), never UTC');
+        $this->assertStringContainsString('sendUpdates=all', $this->google->calls[0]['url']);
+        $this->assertSame([], $created->differences($event));
+        $this->assertSame(['guest@example.org'], $this->google->invited);
+
+        // a person answers, and changes the colour in Google: what the port has no word for is not given back
+        $this->google->put(self::SHARED, ['attendees' => [['email' => 'Guest@Example.org', 'responseStatus' => 'accepted']], 'colorId' => '3']
+            + $this->stored($created->id));
+        $read = $this->found($provider, $calendar, 'porta|1');
+        $this->assertSame([Attendee::ACCEPTED, null], [$read->attendees[0]->response, $read->tone]);
+
+        $allDay = $provider->update($calendar, $read->with(['start' => EventTime::allDay('2027-03-29'), 'end' => EventTime::allDay('2027-03-30'),
+            'tone' => CalendarEvent::STRONG]), [CalendarEvent::TIME, CalendarEvent::TONE], false);
+        $this->assertSame([['date' => '2027-03-29'], ['date' => '2027-03-30'], CalendarEvent::STRONG, '6'],
+            [$allDay->start->data(), $this->stored($created->id)['end'] ?? null, $allDay->tone, $this->stored($created->id)['colorId'] ?? null],
+            'timed to all-day: the other edge field removed, else Google refuses (400)');
+        $cleared = $provider->update($calendar, $allDay->with(['tone' => null]), [CalendarEvent::TONE], false);
+        $this->assertSame([null, false], [$cleared->tone, isset($this->stored($created->id)['colorId'])], 'a cleared tone is the calendar\'s colour');
+        $last = $this->google->calls[count($this->google->calls) - 1];
+        $this->assertStringContainsString('sendUpdates=none', $last['url']);
+        $this->assertSame(['id', 'owner', 'key', 'version', 'status', 'title', 'start', 'end', 'location', 'description', 'busy', 'attendees'],
+            array_keys($cleared->data()), 'no Google field reaches the host');
+    }
+
+    public function testForeignEventsAreReadButNeverWritten(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $this->google->put(self::SHARED, ['id' => 'foreign1', 'summary' => "Staff\u{0007} meeting", 'start' => ['dateTime' => '2026-12-07T10:00:00Z'],
+            'end' => ['dateTime' => '2026-12-07T10:00:00Z']]);
+        $this->google->put(self::SHARED, ['id' => 'foreign2', 'summary' => 'No time']);
+        $provider = $this->provider();
+        $events = $provider->events($calendar, new DateTimeImmutable('2026-12-07T00:00:00Z'), new DateTimeImmutable('2026-12-08T00:00:00Z'));
+        $this->assertSame([['foreign1', null, 'Staff meeting', '2026-12-07T11:00:00', self::ZONE, '2026-12-07T11:01:00']],
+            array_map(static fn (CalendarEvent $e): array => [$e->id, $e->owner, $e->title, $e->start->local, $e->start->zone, $e->end->local], $events),
+            'a foreign event within the port\'s rules; one without a time is left out');
+        $foreign = $events[0];
+        foreach (['update' => fn () => $provider->update($calendar, $foreign->with(['owner' => 'porta', 'key' => 'porta|1']), [CalendarEvent::TITLE], false),
+            'delete' => fn () => $provider->delete($calendar, $foreign->with(['owner' => 'porta', 'key' => 'porta|1'])),
+            'write unmanaged' => fn () => $provider->create($calendar, $foreign, false)] as $case => $write) {
+            try {
+                $write();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason, $case);
+            }
+        }
+        $this->assertSame([], $this->google->writes(), 'not a single write');
+        $this->assertCount(2, $this->google->live(self::SHARED));
+    }
+
+    public function testAWriteOutsideTheWritableCalendarsSendsNothing(): void
+    {
+        foreach ([CalendarRef::shared('other@group.calendar.example.test'), CalendarRef::personal('someone@elsewhere.example.test'),
+            CalendarRef::personal('staff.example.test@evil.example.test')] as $calendar) {
+            try {
+                $this->provider()->create($calendar, $this->event('porta|1'), false);
+                $this->fail($calendar->id);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason);
+            }
+        }
+        try {
+            $this->provider(['writable' => []])->create(CalendarRef::shared(self::SHARED), $this->event('porta|1'), false);
+            $this->fail('the default only reads');
+        } catch (CalendarRefusal $e) {
+            $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason);
+        }
+        $this->assertSame([], $this->google->calls);
+    }
+
+    public function testVersionsMovedEventsAndDeletes(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $created = $provider->create($calendar, $this->event('porta|1'), false);
+        $this->google->put(self::SHARED, ['summary' => 'Edited in Google'] + $this->google->events[self::SHARED][(string) $created->id]);
+        foreach (['update' => fn () => $provider->update($calendar, $created->with(['title' => 'Mine']), [CalendarEvent::TITLE], false),
+            'delete' => fn () => $provider->delete($calendar, $created)] as $case => $write) {
+            try {
+                $write();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::CONFLICT, $e->reason, $case);
+            }
+        }
+        $this->assertSame('Edited in Google', $this->stored($created->id)['summary'] ?? null);
+
+        $provider->delete($calendar, $this->found($provider, $calendar, 'porta|1'));
+        $provider->delete($calendar, $created);
+        $this->assertSame(CalendarEvent::CANCELLED, $provider->find($calendar, 'porta', 'porta|1')?->status);
+        $revived = $provider->create($calendar, $this->event('porta|1', changes: ['attendees' => [new Attendee('guest@example.org')]]), true);
+        $this->assertSame([CalendarEvent::CONFIRMED, $created->id, []], [$revived->status, $revived->id, $this->google->invited],
+            'a cancelled event of the key is revived, without an invitation');
+
+        $this->google->move(self::SHARED, 'elsewhere@group.calendar.example.test', (string) $created->id);
+        $this->assertSame(CalendarEvent::MOVED, $this->found($provider, $calendar, 'porta|1')->status);
+        foreach (['create' => fn () => $provider->create($calendar, $this->event('porta|1'), false),
+            'update' => fn () => $provider->update($calendar, $revived, [CalendarEvent::TITLE], false),
+            'delete' => fn () => $provider->delete($calendar, $revived)] as $case => $write) {
+            try {
+                $write();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::GONE, $e->reason, $case);
+            }
+        }
+        $this->assertSame('Sample meeting', $this->stored($created->id, 'elsewhere@group.calendar.example.test')['summary'] ?? null, 'never followed');
+    }
+
+    public function testGooglesFaultsBecomeTheHostsOutcomes(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $from = new DateTimeImmutable('2026-12-07');
+        $to = new DateTimeImmutable('2026-12-08');
+        $limit = self::fault(...);
+        /** @var array<string,array{array{int,array<string,mixed>,array<string,string>}|Outcome,string,string,?int}> $cases */
+        $cases = [
+            'rate limit' => [$limit(429, 'rateLimitExceeded', ['Retry-After' => '30']), 'read', Outcome::TRANSIENT, 30],
+            'a 403 rate limit' => [$limit(403, 'userRateLimitExceeded'), 'read', Outcome::TRANSIENT, null],
+            'a refused token' => [$limit(401, 'authError'), 'read', Outcome::TRANSIENT, null],
+            'a read without an answer' => [$limit(503, 'backendError'), 'read', Outcome::TRANSIENT, null],
+            'a write without an answer' => [$limit(500, 'backendError'), 'write', Outcome::UNCERTAIN, null],
+            'a malformed request' => [$limit(400, 'invalid'), 'write', Outcome::PERMANENT, null],
+            'the host held it' => [Outcome::transient('the restore mode holds it', 300), 'write', Outcome::TRANSIENT, 300],
+            'the host lost the answer' => [Outcome::uncertain('no answer'), 'write', Outcome::UNCERTAIN, null],
+        ];
+        foreach ($cases as $case => [$fault, $call, $kind, $retryAfter]) {
+            $this->google->faults = [$fault];
+            try {
+                $call === 'read' ? $this->provider()->managed($calendar, 'porta', $from, $to) : $this->provider()->create($calendar, $this->event('porta|1'), false);
+                $this->fail($case);
+            } catch (OutboundFailure $e) {
+                $this->assertSame($kind, $e->outcome->kind, $case);
+                $this->assertSame($retryAfter, $e->outcome->retryAfter, $case);
+                $this->assertStringNotContainsString('detail', $e->outcome->reason, 'Google\'s text stays out');
+            }
+        }
+        // an uncertain write is read back by the host: the event is either there once, or not at all
+        $this->google->faults = [];
+        $this->assertNull($this->provider()->find($calendar, 'porta', 'porta|1'));
+        foreach (['changes' => fn () => $this->provider()->changes($calendar, null, $from), 'series' => fn () => $this->provider()->series($calendar, 'x')] as $case => $call) {
+            try {
+                $call();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::UNSUPPORTED, $e->reason, $case);
+            }
+        }
+    }
+
+    public function testAListingIsReadPageByPage(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        for ($i = 1; $i <= 260; $i++) {
+            $provider->create($calendar, $this->event('porta|'.$i), false);
+        }
+        $before = count($this->google->urls());
+        $this->assertCount(260, $provider->managed($calendar, 'porta', new DateTimeImmutable('2026-12-07'), new DateTimeImmutable('2026-12-08')));
+        $urls = array_slice($this->google->urls(), $before);
+        $this->assertCount(2, $urls);
+        $this->assertStringContainsString('privateExtendedProperty=sos_owner%3Dporta', $urls[0] ?? '');
+        $this->assertStringContainsString('pageToken=250', $urls[1] ?? '');
+    }
+
+    /**
+     * @param array<string,string> $headers
+     * @return array{int,array<string,mixed>,array<string,string>}
+     */
+    private static function fault(int $status, string $reason, array $headers = []): array
+    {
+        return [$status, ['error' => ['errors' => [['reason' => $reason]], 'message' => 'detail']], $headers];
+    }
+
+    /**
+     * @param list<CalendarEvent> $events
+     * @return list<?string>
+     */
+    private static function keys(array $events): array
+    {
+        $keys = [];
+        foreach ($events as $event) {
+            $keys[] = $event->key;
+        }
+        return $keys;
+    }
+}
