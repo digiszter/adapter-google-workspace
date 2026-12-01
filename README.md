@@ -15,8 +15,8 @@ call acts as.
 | `attendees` | guests with their answer (`accepted`, `declined`, `tentative`, `needsAction`) |
 | `notify` | Google sends the invitations (`sendUpdates=all`) only when School OS asks and the event has guests |
 | `versions` | an event's version is its etag: a write against an older one is a conflict, never an overwrite |
-
-`changes` and `series` are not offered (`UNSUPPORTED`): the host lists the window again and manages single events.
+| `changes` | the first call lists the live events from a day on, its cursor is Google's sync token; a later call lists what changed since (a deleted event cancelled); an expired token (410) is `cursor_expired`, and the host lists again |
+| `series` | a recurring series as one event: its `RRULE` and its removed occurrences (`EXDATE`); every listing gives the occurrences, each naming its series and original start. A series with an `RDATE` or an `EXRULE` cannot be carried by the port and is a permanent failure. School OS writes single events only |
 
 **Ownership.** An event School OS manages carries private extended properties: `sos_owner` (its owner), `sos_key` (its
 key), and `sos_p_<name>` for the owner's own properties. Its id is derived from the owner and the key
@@ -150,8 +150,10 @@ with a self-signed certificate, and a token endpoint that verifies the signed gr
 School OS never calls a loopback one. The steps: install and `bin/modules.php check`; the first round (a former
 writer's event taken over in one write, a new one created at the former writer's id with its marker, a person's event
 and a former orphan left alone, one token for the run); a quiet second round; a change by hand restored in the host's
-fields only; a booking leaving the desk deleted; read only (`writable: []`: refused, nothing written); an account the
-grant does not allow (no request at all); the binding switched off (the calendar back to the former writer).
+fields only; a booking leaving the desk deleted; the calendar's changes after a cursor and a series, read through the
+host's adapters (`host-trial/changes.php`: no host job reads them yet); read only (`writable: []`: refused, nothing
+written); an account the grant does not allow (no request at all); the binding switched off (the calendar back to the
+former writer).
 
 CI runs it in its own workflow, `.github/workflows/host-trial.yml`, apart from the check and not a required one. It
 reads the host's artifacts with a short-lived token of a read-only GitHub App (variable `SOS_READ_APP_ID`, secret

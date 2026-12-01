@@ -25,7 +25,8 @@ final class GoogleWorkspaceModuleTest extends TestCase
         $adapter = $registrar->integrationAdapters[0];
         $this->assertSame(['google_workspace.calendar', CalendarProvider::FUNCTION, CalendarProvider::VERSION, GoogleCalendarProvider::class],
             [$adapter->provider, $adapter->function, $adapter->version, $adapter->adapter]);
-        $this->assertSame([CalendarProvider::PERSONAL, CalendarProvider::ATTENDEES, CalendarProvider::NOTIFY, CalendarProvider::VERSIONS], $adapter->capabilities);
+        $this->assertSame([CalendarProvider::PERSONAL, CalendarProvider::ATTENDEES, CalendarProvider::NOTIFY, CalendarProvider::VERSIONS,
+            CalendarProvider::CHANGES, CalendarProvider::SERIES], $adapter->capabilities);
         $this->assertSame(['api_url', 'instance', 'shared_account', 'writable', 'zone', 'id_namespace', 'legacy_marker', 'muted_color', 'strong_color'],
             array_keys($registrar->settings));
         $this->assertSame([[], [], [], [], [], []], [$registrar->routes, $registrar->jobs, $registrar->mainModules, $registrar->integrationFunctions,

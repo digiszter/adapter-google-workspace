@@ -10,7 +10,8 @@ function trial_shared(): string
 }
 
 /**
- * A person's call to the sample calendar (not School OS's: `Bearer by-hand`).
+ * A person's call to the sample calendar (not School OS's: `Bearer by-hand`); a path beginning with / is the sample
+ * server's own (`/trial/expire-sync`).
  *
  * @param ?array<string,mixed> $body
  * @return array{int,array<string,mixed>}
@@ -20,7 +21,7 @@ function trial_call(string $method, string $path, ?array $body = null): array
     $context = stream_context_create(['ssl' => ['verify_peer' => false, 'verify_peer_name' => false],
         'http' => ['method' => $method, 'ignore_errors' => true, 'header' => "Content-Type: application/json\r\nAuthorization: Bearer by-hand\r\n",
             'content' => $body === null ? '' : json_encode($body)]]);
-    $answer = (string) file_get_contents('https://'.getenv('MOCK_ADDRESS').'/calendar/v3/'.$path, false, $context);
+    $answer = (string) file_get_contents('https://'.getenv('MOCK_ADDRESS').(str_starts_with($path, '/') ? $path : '/calendar/v3/'.$path), false, $context);
     $status = (int) (explode(' ', $http_response_header[0] ?? '')[1] ?? 0);
     return [$status, (array) json_decode($answer, true)];
 }

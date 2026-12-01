@@ -20,8 +20,11 @@ use SchoolOsAdapter\GoogleWorkspace\Json;
  * fields replace the stored ones, `start`/`end` and the private properties are merged with the stored ones and a null
  * removes; `date` and `dateTime` together is a 400; `If-Match` with another etag is a 412); delete (410 when gone,
  * `If-Match` too). {@see move()} moves an event to another calendar as Google does: a cancelled remainder without its
- * title, organizer and properties stays, its insert there is 409, its patch and delete 403. Every call is kept; the next
- * answers can be faults ({@see $faults}: a status with a body, or an outcome thrown as the host would).
+ * title, organizer and properties stays, its insert there is 409, its patch and delete 403. A listing's last page gives
+ * a sync token; a listing with it gives the events changed since, deleted ones too (with a time window or a filter it is
+ * a 400; after {@see expireSyncTokens()} a 410). A series is what a test puts: its master (with `recurrence`) and its
+ * occurrences (with `recurringEventId`); `singleEvents=true` lists the occurrences, never the master. Every call is
+ * kept; the next answers can be faults ({@see $faults}: a status with a body, or an outcome thrown as the host would).
  */
 final class FakeGoogleCalendarApi implements OutboundHttp
 {
@@ -38,6 +41,9 @@ final class FakeGoogleCalendarApi implements OutboundHttp
     /** @var array<string,array<string,true>> calendar → the ids moved away from it */
     private array $movedAway = [];
     private int $etag = 0;
+    /** @var array<string,array<string,int>> calendar → id → the etag counter at its last change */
+    private array $changed = [];
+    private int $syncGeneration = 1;
 
     public function send(string $function, string $instance, string $method, string $url, array $headers = [], string $body = ''): ResponseInterface
     {
@@ -62,6 +68,13 @@ final class FakeGoogleCalendarApi implements OutboundHttp
         $event['status'] ??= 'confirmed';
         $event['organizer'] ??= ['email' => $calendar];
         $this->events[$calendar][Json::string($event['id'] ?? null)] = $event;
+        $this->changed[$calendar][Json::string($event['id'] ?? null)] = $this->etag;
+    }
+
+    /** Every sync token given so far expires (Google's `fullSyncRequired`). */
+    public function expireSyncTokens(): void
+    {
+        $this->syncGeneration++;
     }
 
     public function move(string $from, string $to, string $id): void
@@ -70,6 +83,8 @@ final class FakeGoogleCalendarApi implements OutboundHttp
         $this->events[$to][$id] = ['organizer' => ['email' => $to]] + $event;
         $this->events[$from][$id] = ['id' => $id, 'status' => 'cancelled', 'etag' => '"'.(++$this->etag).'"', 'start' => $event['start'], 'end' => $event['end']];
         $this->movedAway[$from][$id] = true;
+        $this->changed[$from][$id] = $this->etag;
+        $this->changed[$to][$id] = $this->etag;
     }
 
     /** @return list<string> the addresses called, in order */
@@ -115,7 +130,7 @@ final class FakeGoogleCalendarApi implements OutboundHttp
         $events = &$this->events[$calendar];
         $match = $headers['If-Match'] ?? null;
         if ($method === 'GET' && $id === null) {
-            return $this->listing($events, $query);
+            return $this->listing($calendar, $events, $query);
         }
         if ($method === 'GET') {
             return isset($events[$id]) ? [200, $events[$id], []] : self::error(404, 'notFound');
@@ -168,6 +183,7 @@ final class FakeGoogleCalendarApi implements OutboundHttp
             }
             $events[$id]['status'] = 'cancelled';
             $events[$id]['etag'] = '"'.(++$this->etag).'"';
+            $this->changed[$calendar][$id] = $this->etag;
             return [204, [], []];
         }
         return self::error(400, 'invalid');
@@ -178,9 +194,26 @@ final class FakeGoogleCalendarApi implements OutboundHttp
      * @param array<string,list<string>> $query
      * @return array{int,array<string,mixed>,array<string,string>}
      */
-    private function listing(array $events, array $query): array
+    private function listing(string $calendar, array $events, array $query): array
     {
-        $items = array_values(array_filter($events, static function (array $e) use ($query): bool {
+        $since = null;
+        if (isset($query['syncToken'][0])) {
+            if (isset($query['timeMin']) || isset($query['timeMax']) || isset($query['privateExtendedProperty'])) {
+                return self::error(400, 'invalid');
+            }
+            if (preg_match('/^sync\.(\d+)\.(\d+)$/', $query['syncToken'][0], $m) !== 1 || (int) $m[1] !== $this->syncGeneration) {
+                return self::error(410, 'fullSyncRequired');
+            }
+            $since = (int) $m[2];
+        }
+        $changed = $this->changed[$calendar] ?? [];
+        $items = array_values(array_filter($events, static function (array $e) use ($query, $since, $changed): bool {
+            if (($query['singleEvents'][0] ?? '') === 'true' && isset($e['recurrence'])) {
+                return false;
+            }
+            if ($since !== null) {
+                return ($changed[Json::string($e['id'] ?? null)] ?? 0) > $since;
+            }
             $private = Json::strings(Json::objectAt($e['extendedProperties'] ?? null)['private'] ?? null);
             foreach ($query['privateExtendedProperty'] ?? [] as $filter) {
                 [$name, $value] = explode('=', $filter, 2) + [1 => ''];
@@ -195,7 +228,8 @@ final class FakeGoogleCalendarApi implements OutboundHttp
         $size = (int) ($query['maxResults'][0] ?? 250);
         $offset = (int) ($query['pageToken'][0] ?? 0);
         $page = array_slice($items, $offset, $size);
-        return [200, ['kind' => 'calendar#events', 'items' => $page] + ($offset + $size < count($items) ? ['nextPageToken' => (string) ($offset + $size)] : []), []];
+        return [200, ['kind' => 'calendar#events', 'items' => $page] + ($offset + $size < count($items) ? ['nextPageToken' => (string) ($offset + $size)]
+            : ['nextSyncToken' => 'sync.'.$this->syncGeneration.'.'.$this->etag]), []];
     }
 
     /**
