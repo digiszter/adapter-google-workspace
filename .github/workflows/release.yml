@@ -1,0 +1,63 @@
+# A release is made by a push to main whose composer.json version has no GitHub Release yet: a merged pull request that
+# bumps "version" and dates its CHANGELOG.md entry (`## X.Y.Z (YYYY-MM-DD)`). The run checks once more (./ci.sh), creates
+# the tag vX.Y.Z on that commit and publishes the GitHub Release with the package (git archive) and its SHA256SUMS. A
+# version is released once and never replaced: a run whose version already has a release, or whose entry is still
+# `(unreleased)`, does nothing.
+name: release
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: release
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: a version without a release
+        id: plan
+        run: |
+          version=$(jq -r .version composer.json)
+          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "composer.json has no X.Y.Z version"; exit 1; }
+          grep -q "^## $version " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version"; exit 1; }
+          if grep -q "^## $version (unreleased)" CHANGELOG.md; then
+            echo "$version is not released yet (CHANGELOG.md): nothing to do"; echo go=no >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
+            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
+          case $code in
+            200) echo "v$version is released already: nothing to do"; echo go=no >> "$GITHUB_OUTPUT" ;;
+            404) printf 'go=yes\nversion=%s\n' "$version" >> "$GITHUB_OUTPUT" ;;
+            *) echo "the release v$version: HTTP $code"; exit 1 ;;
+          esac
+      - if: steps.plan.outputs.go == 'yes'
+        uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+      - if: steps.plan.outputs.go == 'yes'
+        run: ./ci.sh
+      - if: steps.plan.outputs.go == 'yes'
+        name: tag and release
+        env:
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          mkdir dist
+          git archive --format=zip --prefix="adapter-google-workspace-$VERSION/" -o "dist/adapter-google-workspace-$VERSION.zip" "$GITHUB_SHA"
+          (cd dist && sha256sum ./*.zip > SHA256SUMS)
+          notes=$(awk -v v="## $VERSION " 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md)
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes "$notes" dist/*
