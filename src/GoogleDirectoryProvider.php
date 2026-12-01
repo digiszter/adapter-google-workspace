@@ -35,6 +35,8 @@ use SchoolOs\ModuleApi\Settings\Settings;
  *   never to an address, so an address given to someone else is never written by an old id (`gone`).
  * - Protected: a super administrator or a delegated administrator is read with `admin` and never written
  *   (`protected`); a guest account (`isGuestUser`) is read with `guest` and never written (`forbidden`).
+ * - A group's write (its change, a member's add or remove) reads the group first in the write's instance, by its id,
+ *   and writes only a group whose address Google gives is in an own domain: the address the caller names is not enough.
  * - Idempotent: a suspend of a suspended account, a reactivate of an active one, an add of a member there already (409)
  *   and a remove of a member not there send no second change; a delete of an account gone is done.
  * - A password goes only into the request's body: never into a message, a log or an exception.
@@ -196,30 +198,27 @@ final class GoogleDirectoryProvider implements DirectoryProvider
 
     public function updateGroup(DirectoryGroup $group): DirectoryGroup
     {
-        $this->ownForWrite($group->address);
-        [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'PATCH', 'groups/'.rawurlencode($group->id ?? $group->address), [],
+        $stored = $this->writableGroup($group);
+        [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'PATCH', 'groups/'.rawurlencode((string) $stored->id), [],
             ['name' => $group->name, 'description' => $group->description]);
         if ($status === 404) {
             throw new DirectoryRefusal(DirectoryRefusal::GONE, 'no such group');
         }
         $updated = $this->writtenGroup($status, $data, 'updateGroup');
-        if (!$this->own($updated->address)) {
-            throw new DirectoryRefusal(DirectoryRefusal::FORBIDDEN, 'not a group of the organisation');
-        }
         return $group->externalMembers === null ? $this->withSettings(DirectoryApi::WRITE, $updated) : $this->withExternalMembers($updated, $group->externalMembers);
     }
 
     public function addMember(DirectoryGroup $group, string $address): bool
     {
         $address = DirectoryAddress::normalise($address);
-        $this->ownForWrite($group->address);
+        $stored = $this->writableGroup($group);
         if (!$this->own($address)) {
-            $allows = $group->externalMembers ?? $this->withSettings(DirectoryApi::WRITE, $group)->externalMembers;
+            $allows = $this->withSettings(DirectoryApi::WRITE, $stored)->externalMembers;
             if ($allows !== true) {
                 throw new DirectoryRefusal(DirectoryRefusal::FORBIDDEN, 'the group allows no outside members');
             }
         }
-        [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'POST', 'groups/'.rawurlencode($group->id ?? $group->address).'/members', [],
+        [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'POST', 'groups/'.rawurlencode((string) $stored->id).'/members', [],
             ['email' => $address, 'role' => 'MEMBER']);
         if ($status === 409) {
             return false;
@@ -234,9 +233,9 @@ final class GoogleDirectoryProvider implements DirectoryProvider
     public function removeMember(DirectoryGroup $group, string $address): bool
     {
         $address = DirectoryAddress::normalise($address);
-        $this->ownForWrite($group->address);
+        $stored = $this->writableGroup($group);
         [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'DELETE',
-            'groups/'.rawurlencode($group->id ?? $group->address).'/members/'.rawurlencode($address));
+            'groups/'.rawurlencode((string) $stored->id).'/members/'.rawurlencode($address));
         if ($status === 404) {
             // no such member is no fault; no such group is gone
             if (str_contains(DirectoryApi::message($data), 'groupKey')) {
@@ -248,6 +247,29 @@ final class GoogleDirectoryProvider implements DirectoryProvider
             throw self::unexpected($status, $data, 'removeMember');
         }
         return true;
+    }
+
+    /**
+     * The stored group a write may change, read in the write's instance by its id (or, without one, its address) before
+     * any change: its own organisation's by the address Google gives, whatever address the caller named. An id of
+     * another domain's group next to an own address is refused (`forbidden`), not written.
+     */
+    private function writableGroup(DirectoryGroup $group): DirectoryGroup
+    {
+        $this->ownForWrite($group->address);
+        $key = $group->id !== null && preg_match(DirectoryAccount::ID, $group->id) === 1 ? $group->id : $group->address;
+        [$status, $data] = $this->api->directory(DirectoryApi::WRITE, 'GET', 'groups/'.rawurlencode($key));
+        if ($status === 404) {
+            throw new DirectoryRefusal(DirectoryRefusal::GONE, 'no such group');
+        }
+        if ($status !== 200) {
+            throw self::unexpected($status, $data, 'the group');
+        }
+        $stored = self::toGroup($data) ?? throw new OutboundFailure(Outcome::permanent("the directory's answer is no group"));
+        if (!$this->own($stored->address)) {
+            throw new DirectoryRefusal(DirectoryRefusal::FORBIDDEN, 'not a group of the organisation');
+        }
+        return $stored;
     }
 
     private function setSuspended(DirectoryAccount $account, bool $suspended): DirectoryAccount

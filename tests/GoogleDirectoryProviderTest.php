@@ -92,7 +92,7 @@ final class GoogleDirectoryProviderTest extends TestCase
             'write GET users/'.$made->id, 'write PUT users/'.$made->id,
             'credentials GET users/'.$made->id, 'credentials PUT users/'.$made->id,
             'write POST groups',
-            'write POST groups/'.$group->id.'/members',
+            'write GET groups/'.$group->id, 'write POST groups/'.$group->id.'/members',
             'read GET groups/'.$group->id.'/members',
         ], $this->google->trace());
         foreach ($this->google->calls as $call) {
@@ -311,6 +311,26 @@ final class GoogleDirectoryProviderTest extends TestCase
         $kept = $provider->updateGroup(new DirectoryGroup('class.9a@students.example.test', 'Class 10.A', 'Next year', id: $made->id));
         $this->assertFalse($kept->externalMembers);
         $this->assertSame('gone', $this->refusal(fn () => $provider->updateGroup(new DirectoryGroup('none@example.test', id: 'gnone'))));
+    }
+
+    public function testAnotherDomainsGroupIdNextToAnOwnAddressIsNeverWritten(): void
+    {
+        $provider = $this->provider();
+        $this->seeded('teacher@example.test');
+        $foreign = $this->google->seedGroup('staff@other.example.test', ['teacher@example.test'], true, 'Foreign staff');
+        $foreignId = Json::string($foreign['id']);
+        // the caller names an own address, but the id is of another domain's group
+        $disguised = new DirectoryGroup('staff@example.test', 'Renamed', 'Changed', id: $foreignId, externalMembers: true);
+        $this->google->calls = [];
+        $this->assertSame('forbidden', $this->refusal(fn () => $provider->updateGroup($disguised)));
+        $this->assertSame('forbidden', $this->refusal(fn () => $provider->addMember($disguised, 'teacher@example.test')));
+        $this->assertSame('forbidden', $this->refusal(fn () => $provider->addMember($disguised, 'parent@outside.example.org')));
+        $this->assertSame('forbidden', $this->refusal(fn () => $provider->removeMember($disguised, 'teacher@example.test')));
+        $this->assertSame([], $this->google->writes());
+        $this->assertSame('Foreign staff', $this->google->groups[$foreignId]['name']);
+        $this->assertCount(1, $this->google->members[$foreignId]);
+        // every call was the group's read by its id, in the write instance
+        $this->assertSame(array_fill(0, 4, 'write GET groups/'.$foreignId), $this->google->trace());
     }
 
     public function testRemovingAMemberNotThereIsNoFaultAndAGroupNotThereIsGone(): void

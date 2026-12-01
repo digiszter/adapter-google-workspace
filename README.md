@@ -158,7 +158,9 @@ deleted one and refuse it itself. Nothing is own until `directory_domains` names
 
 **Identity.** An account is its Google id: stable, never given to another account. Every write is sent to
 `users/<id>`, never to an address, so an address given to someone else is never written through an old id (`GONE`). No
-account is ever created, granted or bound from an address alone: that is the host's decision.
+account is ever created, granted or bound from an address alone: that is the host's decision. A group's write (its
+change, a member's add or remove) first reads the group by its id in the write's instance and writes only when the
+address Google gives is own: another domain's group id next to an own address is refused (`FORBIDDEN`), not written.
 
 **Protected.** A super administrator and a delegated administrator (`isAdmin`, `isDelegatedAdmin`) are read with
 `admin` and never written (`PROTECTED`); a guest (`isGuestUser`) is read with `guest` and never written (`FORBIDDEN`).
