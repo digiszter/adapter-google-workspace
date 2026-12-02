@@ -33,6 +33,7 @@ jobs:
     permissions:
       contents: read
       actions: read
+      checks: read
       packages: read
     outputs:
       state: ${{ steps.plan.outputs.state }}

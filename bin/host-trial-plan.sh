@@ -17,9 +17,9 @@
 # artifact of .github/host-artifact, read with the read-only GitHub App (HAVE_APP=1) and found by the step before
 # (ARTIFACT_FOUND=yes; no: it expired or was never made); else not available.
 #
-# Environment: GITHUB_* of the run, GH_TOKEN (the run's token: actions: read, checks: write for `result`), BASE (the
-# pull request's base or the push's previous commit), HEAD_SHA (the commit the result belongs to), IMAGE_TRIAL,
-# HAVE_APP, ARTIFACT_FOUND.
+# Environment: GITHUB_* of the run, GH_TOKEN (the run's token: actions: read and checks: read for `plan`, checks: write
+# for `result`), BASE (the pull request's base or the push's previous commit), HEAD_SHA (the commit the result belongs
+# to), IMAGE_TRIAL, HAVE_APP, ARTIFACT_FOUND.
 # Needs git (a full clone), jq, curl, docker, sha256sum. Exit code: 0 done, 1 a failed trial or a failure, 2 usage.
 set -euo pipefail
 
@@ -48,13 +48,14 @@ plan() {
     fi
     # a passed trial on the same content (the pull request's run before its merge, or a rerun)
     mine="$(fingerprint_local HEAD)"
+    # (a failed lookup only means that no such run is found: the trial runs)
     runs="$(gh_api "$api/repos/$GITHUB_REPOSITORY/actions/workflows/host-trial.yml/runs?status=success&per_page=20" \
-        | jq -r --arg me "$GITHUB_RUN_ID" '.workflow_runs[] | select((.id | tostring) != $me) | "\(.id) \(.head_sha)"')"
+        | jq -r --arg me "$GITHUB_RUN_ID" '.workflow_runs[] | select((.id | tostring) != $me) | "\(.id) \(.head_sha)"' || :)"
     while read -r id sha; do
         [ -n "$id" ] || continue
         # passed: its result check run says so (a skipped or unavailable trial is no pass)
         passed="$(gh_api "$api/repos/$GITHUB_REPOSITORY/commits/$sha/check-runs?check_name=Host%20trial%20result&per_page=100" \
-            | jq '[.check_runs[] | select(.conclusion == "success")] | length')"
+            | jq '[.check_runs[] | select(.conclusion == "success")] | length' || echo 0)"
         [ "$passed" != 0 ] || continue
         if [ "$(fingerprint_remote "$sha" 2> /dev/null || :)" = "$mine" ]; then
             out state skipped
