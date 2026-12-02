@@ -52,7 +52,7 @@ The module's settings (`modules.google_workspace` in the installation's `config.
 |---|---|
 | `api_url` | the Calendar API's base address (default `https://www.googleapis.com/calendar/v3/`) |
 | `shared_account` | the account it acts as on shared calendars (the token grant must allow it); empty: the service account itself |
-| `writable` | the calendars it may write: a shared calendar's id, a person's address, or `@<domain>` for every person of a domain; empty: it only reads |
+| `writable` | the calendars it may write: a shared calendar's id, a person's address, `@<domain>` for every person of a domain, or `*` for every calendar the token grant's accounts may write; empty: it only reads |
 | `zone` | the time zone of a read timed event that names none (default `UTC`) |
 | `id_namespace` | mixed into the ids of new events; empty: the former writer's ids |
 | `legacy_marker` | the private property a former writer marked its events with (see „Taking over”) |
@@ -118,7 +118,7 @@ Compare what School OS would manage with the calendar, then name the calendar in
 **Taking over from a former writer.** Where the institution's former built-in writer kept the calendar, set
 `legacy_marker` to its marker and leave `id_namespace` empty. An event at a key's id that carries the marker with the
 owner's name, and no `sos_owner`, is the same event: the first round takes it over in one write (no second event, no
-invitation). With the marker set, every id is the former writer's, derived from the key alone, whatever the key begins
+invitation; the guests added in the calendar stay, with their answers). With the marker set, every id is the former writer's, derived from the key alone, whatever the key begins
 with (a key need not name its owner). New events carry the marker too, at the ids the former writer derives. Let the former writer run its last
 round right before the binding is switched on: an event of a booking it already gave up stays foreign, and is left
 alone.

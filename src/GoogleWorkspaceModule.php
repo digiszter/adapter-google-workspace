@@ -46,7 +46,7 @@ final class GoogleWorkspaceModule implements Module
             ->example('calendar-robot@example.org')->describe('the account it writes the shared calendars as (the token grant must allow it); empty: the service account itself'));
         $registrar->setting('writable', Setting::listOf(Setting::string()->pattern('/^[\x21-\x7E]{1,255}$/'))->default([])
             ->example(['porter@group.calendar.example.org', '@example.org'])
-            ->describe('the calendars it may write: a shared calendar\'s id, a person\'s address, or @<domain> for every person of the domain; empty: it only reads'));
+            ->describe('the calendars it may write: a shared calendar\'s id, a person\'s address, @<domain> for every person of the domain, or * for every calendar the token grant\'s accounts may write; empty: it only reads'));
         $registrar->setting('zone', Setting::string()->nonEmpty()->default('UTC')->example('Europe/Budapest')
             ->describe('the time zone of a read timed event that names none'));
         $registrar->setting('id_namespace', Setting::string()->pattern('/^[a-z0-9_]{0,32}$/')->default('')
