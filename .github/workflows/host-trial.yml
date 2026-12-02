@@ -1,5 +1,6 @@
-# The package's host trial (bin/host-integration.sh) in the School OS host pinned by .github/host-artifact, against the
-# sample Google Calendar API and its token endpoint over TLS on a private address. The host is a host artifact,
+# The package's host trials (bin/host-integration.sh for the calendar, bin/host-integration-directory.sh for the
+# directory) in the School OS host pinned by .github/host-artifact, against the sample Google APIs and their token
+# endpoints over TLS on a private address. The host is a host artifact,
 # downloaded from the host repository's Actions artifacts and checked against the pin before anything in it is unpacked
 # or run (bin/fetch-host.sh); no checkout of the host repository. Apart from the package's own CI (ci.yml: its tests,
 # PHPStan and the module boundary, on the released module API and test kit), and not a required check: a newer host
@@ -33,6 +34,8 @@ jobs:
       HOST_ARTIFACT: school-os-host-pr-2a51bc2512e0e83d597bd5b8d60291f93bdccf22
       MOCK_ADDRESS: 10.200.0.1:8443
       MOCK_SHARED: ${{ github.workspace }}/.host-mock
+      MOCK_DIRECTORY_ADDRESS: 10.200.0.1:8444
+      MOCK_DIRECTORY_SHARED: ${{ github.workspace }}/.host-mock-directory
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -104,3 +107,14 @@ jobs:
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: package/bin/host-integration.sh host
+      - name: The sample Directory API
+        run: |
+          mkdir -p "$MOCK_DIRECTORY_SHARED"
+          nohup php package/host-trial/directory-mock-server.php package host "$MOCK_DIRECTORY_SHARED" "${MOCK_DIRECTORY_ADDRESS%:*}" "${MOCK_DIRECTORY_ADDRESS#*:}" > "$RUNNER_TEMP/directory-mock.log" 2>&1 &
+          for _ in $(seq 50); do [ -e "$MOCK_DIRECTORY_SHARED/ready" ] && exit 0; sleep 0.2; done
+          cat "$RUNNER_TEMP/directory-mock.log"; exit 1
+      - name: Directory host trial
+        if: success() || failure()
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: package/bin/host-integration-directory.sh host

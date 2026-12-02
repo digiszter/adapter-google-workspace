@@ -13,3 +13,10 @@
   apart from the check.
 - Built on the released module API and test kit 2.2 (`composer.lock`); released by its own workflow with the package
   and its `SHA256SUMS`.
+- The `google_workspace.directory` provider of `core.directory` 1.0 on the Admin SDK Directory API and the Groups
+  Settings API: accounts (create, suspend, reactivate, a password, delete), search, groups and their direct members,
+  each call in the binding instance of its scope (`read`, `write`, `credentials`), only the domains of
+  `directory_domains`, writes by the account's id, administrators and guests never written, and Google's faults mapped
+  to transient, uncertain or permanent.
+- The directory host trial (`bin/host-integration-directory.sh`): the host's directory gate, its teacher group and its
+  read-only diff against a sample Directory API and token endpoint over TLS, with three bindings and their scopes.

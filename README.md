@@ -1,12 +1,16 @@
 # adapter-google-workspace
 
-The Google Workspace adapter of School OS's `core.calendar` function: Google Calendar behind the host's calendar sync. It
-runs inside School OS as a module package (`school-os-module`, module `google_workspace`, provider
-`google_workspace.calendar`). It holds no secret and no state: the installation's binding holds the service account's
-key, and the host trades it for short access tokens (the binding's token grant); the adapter only names the account a
-call acts as.
+The Google Workspace adapters of School OS, in one module package (`school-os-module`, module `google_workspace`):
 
-## What it does
+- `google_workspace.calendar` of the `core.calendar` function: Google Calendar behind the host's calendar sync;
+- `google_workspace.directory` of the `core.directory` function: the Admin SDK Directory API (accounts, groups,
+  members) and the Groups Settings API behind the host's directory gate (see „Directory”).
+
+Each is bound on its own; an installation may bind either, both or none. They hold no secret and no state: the
+installation's bindings hold the service accounts' keys, and the host trades them for short access tokens (the
+binding's token grant); the adapter only names the account a call acts as.
+
+## What it does: calendar
 
 | Capability | How |
 |---|---|
@@ -39,7 +43,7 @@ host bounds the retries; the adapter never loops by itself (except over pages, a
 exclusive). A foreign event's texts are cut to the port's limits; an event without a time is skipped. No Google field
 reaches the host: it gets the port's own value objects.
 
-## Settings
+## Calendar settings
 
 The module's settings (`modules.google_workspace` in the installation's `config.yaml`, next to its `enabled` switch):
 
@@ -93,7 +97,7 @@ grant's `subjects` list only the accounts the installation writes as (the shared
 only when personal calendars are written), and `writable` only the calendars. Rotating the key: add the new key to
 Google, replace the secret file, remove the old key.
 
-## Install, upgrade, roll back
+## Calendar: install, upgrade, roll back
 
 **Install.** Add the package to the installation's Composer files (its releases are tags of this repository) and run
 `php bin/modules.php check`:
@@ -121,22 +125,146 @@ scheme or the properties says so in its changelog, with its way back.
 the events by the marker and their ids, and rewrites them in its own form; the adapter's properties stay on the events
 and are harmless. Nothing is deleted and nothing is renamed by the switch.
 
+## Directory
+
+`google_workspace.directory` offers every capability of `core.directory` 1.0: `search`, `accounts` (create, suspend,
+reactivate), `credentials` (a password), `delete`, `groups` (a group and its direct members read) and `group_write` (a
+group's create and change, a member's add and remove). The host's gate keeps the institution's policy (its write lock,
+its protected accounts, the account binding); the adapter keeps Google's side of the same rules on its own, fail closed.
+
+**Three bindings, three credentials.** The host binds `core.directory` per scope: `read`, `write` and `credentials`.
+The adapter sends each call in the binding instance of its scope: a read (`account`, `accountById`, `search`, `group`,
+`members`) in `read`, an account's or a group's write in `write`, a password in `credentials`. A write first reads the
+account by its id in its own instance, so neither `write` nor `credentials` needs the `read` binding's token. Give each
+binding a service account (and key) of its own, with only its scopes:
+
+| Binding | Google scopes (domain-wide delegation) |
+|---|---|
+| `read` | `admin.directory.user.readonly`, `admin.directory.group.readonly`, `apps.groups.settings` |
+| `write` | `admin.directory.user`, `admin.directory.group`, `apps.groups.settings` |
+| `credentials` | `admin.directory.user` |
+
+(each `https://www.googleapis.com/auth/…`). The Groups Settings API has no read-only scope: the `read` binding needs
+`apps.groups.settings` to read whether a group allows outside members. A key of the calendar's service account is never
+a directory binding's credential. The calls act as one administrator account (`directory_admin`, in every binding's
+`subjects`), with an administrator role that allows only what the installation does: Google applies the role as well as
+the scope, so a role without the right to reset passwords stops a misbound `write` key too.
+
+**Own organisation.** Only the domains of `directory_domains` are the organisation's; name the same domains as the
+host's own (its staff and student domains), or the host and the adapter disagree on what is own. An address elsewhere
+is never read (null) or written (`FORBIDDEN`), both before a request. Read by its id, an account is given as Google
+gives it (a guest, an account of another domain of the same Google organisation), so the host can tell it from a
+deleted one and refuse it itself. Nothing is own until `directory_domains` names a domain.
+
+**Identity.** An account is its Google id: stable, never given to another account. Every write is sent to
+`users/<id>`, never to an address, so an address given to someone else is never written through an old id (`GONE`). No
+account is ever created, granted or bound from an address alone: that is the host's decision. A group's write (its
+change, a member's add or remove) first reads the group by its id in the write's instance and writes only when the
+address Google gives is own: another domain's group id next to an own address is refused (`FORBIDDEN`), not written.
+
+**Protected.** A super administrator and a delegated administrator (`isAdmin`, `isDelegatedAdmin`) are read with
+`admin` and never written (`PROTECTED`); a guest (`isGuestUser`) is read with `guest` and never written (`FORBIDDEN`).
+The host's own protected accounts come on top.
+
+**Idempotent.** A suspend of a suspended account and a reactivate of an active one send nothing; an add of a member
+already there (409) and a remove of a member not there (404) are `false`; a delete of an account gone is done. A create
+of a taken address (409) is `EXISTS`, the account unchanged.
+
+**Faults.** 429, 401 and a rate-limit 403 are transient, with `Retry-After` when Google sends one; a 5xx is transient on
+a read and *uncertain* on a write, and a write whose answer was lost is uncertain: the host reads back and never sends
+a create, a password or a delete again. A read whose answer was lost is transient. A 401 usually means a scope or the
+delegation is missing, not a glitch (the host keeps a token for its process): look at the binding before retrying by
+hand. A password goes only into the request's body, never into a message, a log or an exception. A group made whose
+outside-members setting could not be written (Google's settings may lag a new group for a few seconds) is uncertain:
+the host reads it back; set the setting again with a change of the group.
+
+**Search.** Google matches a query at the beginning of a word only; the port finds the text anywhere. The adapter lists
+the accounts of each own domain (500 per page, at most 20 pages per domain) and filters them itself, so a search costs
+a listing: fine for a person's search on a screen, not for a loop.
+
+**Fields.** id ↔ `id`, address ↔ `primaryEmail`, names ↔ `name.givenName`, `name.familyName`, `name.fullName`,
+aliases ↔ `aliases` and `nonEditableAliases`, `suspended`, `admin` ↔ `isAdmin` or `isDelegatedAdmin`, `guest` ↔
+`isGuestUser`, created ↔ `creationTime`; a group's `email`, `name`, `description`, `aliases`, `id`, and outside members
+↔ the settings' `allowExternalMembers`; a member's kind ↔ `type` (`GROUP`; `USER` of an own domain is an account,
+anything else outside; a member without an address, such as the whole organisation, is left out). A new account must
+change its password at the next login; a reset asks that unless the host says otherwise.
+
+### Directory settings and bindings
+
+| Key | Meaning |
+|---|---|
+| `directory_api_url` | the Directory API's base address (default `https://admin.googleapis.com/admin/directory/v1/`) |
+| `groups_settings_api_url` | the Groups Settings API's base address (default `https://www.googleapis.com/groups/v1/groups/`) |
+| `directory_admin` | the administrator account the calls act as (`{token:<account>}`); empty: the service account itself, with an administrator role of its own (`{token}`) |
+| `directory_domains` | the organisation's own domains; empty: none |
+
+```yaml
+adapters:
+  core:
+    directory:
+      read:
+        enabled: true
+        transport: in_process
+        provider: google_workspace.directory
+        credentials:
+          - {secret: directory_read}
+        endpoints:
+          - {url: 'https://admin.googleapis.com/admin/directory/v1/'}
+          - {url: 'https://www.googleapis.com/groups/v1/groups/'}
+          - {url: 'https://oauth2.googleapis.com/token'}
+        auth:
+          kind: jwt_bearer
+          token_url: 'https://oauth2.googleapis.com/token'
+          issuer: directory-read@example-project.iam.example.org
+          scope: 'https://www.googleapis.com/auth/admin.directory.user.readonly https://www.googleapis.com/auth/admin.directory.group.readonly https://www.googleapis.com/auth/apps.groups.settings'
+          subjects: [directory-admin@example.org]
+      write:        # the same, with its own secret, issuer and the write scopes; enabled: false until writes are wanted
+      credentials:  # the same, with its own secret, issuer and admin.directory.user only
+modules:
+  google_workspace:
+    enabled: true
+    directory_admin: directory-admin@example.org
+    directory_domains: [example.org, students.example.org]
+```
+
+**Rotating a key.** Add the new key to the binding's service account at Google, replace the binding's secret file,
+then remove the old key at Google. The host signs each new token with the file it reads, and keeps a token only until
+shortly before it expires (an hour at most), so a running process picks the new key up by itself; nothing restarts.
+
+### Directory: install, upgrade, roll back
+
+**Install.** Add the package (or upgrade it) and run `php bin/modules.php check`. Bind `read` first, with `write` and
+`credentials` switched off: the host's read-only uses (its status, its read-only diff after a restore, its lookups) go
+through the adapter, and nothing can be written. Compare the host's read-only diff with the directory. Then switch on
+`write` and `credentials`, with the host's write lock naming only a test account; open the lock when that works.
+
+**Upgrade.** A new version of the package; nothing is stored. A version that changes what a call sends says so in its
+changelog, with its way back.
+
+**Roll back.** Switch the bindings off (`enabled: false`): the host's uses fall back to what the host used before the
+binding (or are off, fail closed). Nothing in the directory is changed, renamed or deleted by the switch, and after a
+restore the host only reads and compares; it never suspends, deletes or grants anything from the directory on its own.
+
 ## Compatibility
 
-| adapter-google-workspace | core.calendar | module API | School OS host |
-|---|---|---|---|
-| 0.1 | 1.0 | ^2.2 | with the token grant and the bound instance: the host of `.github/host-artifact` or later |
+| adapter-google-workspace | core.calendar | core.directory | module API | School OS host |
+|---|---|---|---|---|
+| 0.1 | 1.0 | 1.0 | ^2.2 | with the token grant, the bound instance and the directory gate: the host of `.github/host-artifact` or later |
 
 The module API (`school-os/module-api`) and its test kit (`school-os/module-testkit`, a development dependency only) are
 their released versions, from their own repositories; `composer.lock` names the ones the CI tests. A new release of
-them changes nothing here: they are raised by hand, when the package needs a newer contract.
+them changes nothing here: they are raised by hand, when the package needs a newer contract. A host whose module API is
+older than 2.2 has no `core.directory`: `composer require` refuses the package there.
 
 ## Development
 
 `./ci.sh` runs the whole check, without a School OS host: the Composer install from the lock, PHPUnit, PHPStan at its
 strictest and the module boundary. The tests run against a sample Google Calendar API in memory
-(`tests/Support/FakeGoogleCalendarApi.php`: etags, 409 on a taken id, cancelled copies, pages, `If-Match`, moved events);
-no Google account is needed. `tests/RepositoryContentTest.php` keeps the repository generic.
+(`tests/Support/FakeGoogleCalendarApi.php`: etags, 409 on a taken id, cancelled copies, pages, `If-Match`, moved events)
+and a sample Directory API (`tests/Support/FakeGoogleDirectoryApi.php`: users by id, address or alias, groups, members,
+settings, pages, 409 and 404 as Google answers, planted faults and lost answers; a password is never kept, only that it
+was set), with the module API's shared conformance checks of both ports; no Google account is needed.
+`tests/RepositoryContentTest.php` keeps the repository generic.
 
 The host trial checks what the unit tests cannot: the package installed by Composer into a real School OS host, the
 host's calendar sync (its porter calendar, the `naptarszinkron` job) through the binding, with the host's outbound
@@ -164,6 +292,22 @@ a token that may read those artifacts, a database for the host and its dependenc
 SCHOOL_OS_HOST_REPOSITORY=<owner/name> GH_TOKEN=<token> bin/fetch-host.sh get .github/host-artifact <empty directory>
 php host-trial/mock-server.php . <host directory> /tmp/mock <private address> 8443 &   # not a loopback address
 MOCK_ADDRESS=<private address>:8443 MOCK_SHARED=/tmp/mock bin/host-integration.sh <host directory>
+```
+
+The directory host trial (`bin/host-integration-directory.sh`, the host trial workflow's second trial) does the same for the
+directory: three bindings, each with its own sample key and Google scopes, against the sample Directory API over TLS
+(`host-trial/directory-mock-server.php`, whose token endpoint gives each token its assertion's scopes, and answers a
+call its token's scopes do not allow with Google's 403). The steps: install, the three bindings available; the host's
+read-only status and diff (reads only, with the read token); its teacher group lookup; every write through the host's
+gate, each with its own binding (the password only with `credentials`); refused before any write (a host-protected
+account, a directory administrator, another domain's account by its id, an outside address); the write lock; a `write`
+binding holding only read-only scopes (Google refuses, nothing changes); a rate limit waited out, and a password whose
+answer was lost set once and never sent again; the `read` key rotated (the new key added, the secret replaced, the old
+key revoked); the `read` binding switched off (the host's own reader again).
+
+```sh
+php host-trial/directory-mock-server.php . <host directory> /tmp/mock-directory <private address> 8444 &
+MOCK_DIRECTORY_ADDRESS=<private address>:8444 MOCK_DIRECTORY_SHARED=/tmp/mock-directory bin/host-integration-directory.sh <host directory>
 ```
 
 ## Releases
