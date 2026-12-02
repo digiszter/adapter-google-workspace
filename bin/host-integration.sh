@@ -43,7 +43,6 @@ modules:
   google_workspace:
     enabled: true
     api_url: 'https://${MOCK_ADDRESS}/calendar/v3/'
-    instance: porter
     shared_account: '$3'
     writable: $2
     zone: Europe/Budapest

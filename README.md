@@ -50,13 +50,17 @@ The module's settings (`modules.google_workspace` in the installation's `config.
 | Key | Meaning |
 |---|---|
 | `api_url` | the Calendar API's base address (default `https://www.googleapis.com/calendar/v3/`) |
-| `instance` | the `core.calendar` instance it serves (`adapters.core.calendar.<instance>`); one installed adapter serves one instance |
 | `shared_account` | the account it acts as on shared calendars (the token grant must allow it); empty: the service account itself |
 | `writable` | the calendars it may write: a shared calendar's id, a person's address, or `@<domain>` for every person of a domain; empty: it only reads |
 | `zone` | the time zone of a read timed event that names none (default `UTC`) |
 | `id_namespace` | mixed into the ids of new events; empty: the former writer's ids |
 | `legacy_marker` | the private property a former writer marked its events with (see „Taking over”) |
 | `muted_color`, `strong_color` | the event colours of the two tones (default 8 and 6) |
+
+One installed adapter serves every `core.calendar` instance the installation binds to it
+(`adapters.core.calendar.<instance>`, e.g. a porter's, a teacher's and a booking label's calendar): School OS builds it
+for the instance it is called for, and its calls go out under that instance's binding (its key, endpoints and token
+grant). No setting names the instance.
 
 The binding holds what the adapter never sees: the service account's JSON key (a secret file), the allowed addresses
 and the token grant. The adapter sends `Authorization: Bearer {token}` (or `{token:<account>}` for a person's calendar
@@ -85,7 +89,6 @@ adapters:
 modules:
   google_workspace:
     enabled: true
-    instance: porter
     shared_account: calendar-robot@example.org
     writable: ['porter@group.calendar.example.org']
     zone: Europe/Budapest

@@ -8,10 +8,12 @@ use DateTimeImmutable;
 use PHPUnit\Framework\TestCase;
 use Psr\Log\NullLogger;
 use SchoolOs\ModuleApi\ExternalCalendar\Attendee;
+use SchoolOs\ModuleApi\ExternalCalendar\CalendarProvider;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarRef;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarRefusal;
 use SchoolOs\ModuleApi\ExternalCalendar\EventTime;
+use SchoolOs\ModuleApi\Integration\BoundInstance;
 use SchoolOs\ModuleApi\Integration\OutboundFailure;
 use SchoolOs\ModuleApi\Integration\Outcome;
 use SchoolOs\ModuleTestkit\CalendarConformance;
@@ -38,11 +40,11 @@ final class GoogleCalendarProviderTest extends TestCase
     }
 
     /** @param array<string,mixed> $settings */
-    private function provider(array $settings = []): GoogleCalendarProvider
+    private function provider(array $settings = [], string $instance = 'porter'): GoogleCalendarProvider
     {
         return new GoogleCalendarProvider($this->google, FakeSettings::of(new GoogleWorkspaceModule(), $settings + [
-            'api_url' => FakeGoogleCalendarApi::BASE, 'instance' => 'porter', 'writable' => [self::SHARED, '@staff.example.test'], 'zone' => self::ZONE,
-        ]), new NullLogger());
+            'api_url' => FakeGoogleCalendarApi::BASE, 'writable' => [self::SHARED, '@staff.example.test'], 'zone' => self::ZONE,
+        ]), new BoundInstance(CalendarProvider::FUNCTION, $instance), new NullLogger());
     }
 
     /** @return array<string,mixed> the event at the id in the shared calendar, as stored */
@@ -92,6 +94,9 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertSame([['core.calendar', 'porter']], array_values(array_unique(array_map(static fn (array $c): array => [$c['function'], $c['instance']],
             $this->google->calls), SORT_REGULAR)));
         $this->assertStringStartsWith(FakeGoogleCalendarApi::BASE.'calendars/teacher%40staff.example.test/events/', $this->google->calls[2]['url']);
+        // one installed adapter, another bound instance: its calls go under that instance's binding
+        $this->provider([], 'teacher')->find(CalendarRef::shared(self::SHARED), 'porta', 'porta|1');
+        $this->assertSame(['core.calendar', 'teacher'], [$this->google->calls[3]['function'], $this->google->calls[3]['instance']]);
     }
 
     public function testAFormerWritersEventIsTakenOverAtItsIdAndTheWayBackStaysOpen(): void

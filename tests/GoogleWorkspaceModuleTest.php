@@ -32,7 +32,7 @@ final class GoogleWorkspaceModuleTest extends TestCase
         $this->assertSame(['google_workspace.directory', DirectoryProvider::FUNCTION, DirectoryProvider::VERSION, GoogleDirectoryProvider::class],
             [$directory->provider, $directory->function, $directory->version, $directory->adapter]);
         $this->assertSame(DirectoryProvider::CAPABILITIES, $directory->capabilities);
-        $this->assertSame(['api_url', 'instance', 'shared_account', 'writable', 'zone', 'id_namespace', 'legacy_marker', 'muted_color', 'strong_color',
+        $this->assertSame(['api_url', 'shared_account', 'writable', 'zone', 'id_namespace', 'legacy_marker', 'muted_color', 'strong_color',
             'directory_api_url', 'groups_settings_api_url', 'directory_admin', 'directory_domains'], array_keys($registrar->settings));
         $this->assertSame([[], [], [], [], [], []], [$registrar->routes, $registrar->jobs, $registrar->mainModules, $registrar->integrationFunctions,
             $registrar->studentPortalModules, $registrar->roles]);
@@ -41,8 +41,8 @@ final class GoogleWorkspaceModuleTest extends TestCase
     public function testTheDefaultsOnlyRead(): void
     {
         $settings = FakeSettings::of(new GoogleWorkspaceModule());
-        $this->assertSame(['https://www.googleapis.com/calendar/v3/', 'default', '', [], 'UTC', '', ''],
-            [$settings->string('api_url'), $settings->string('instance'), $settings->string('shared_account'), $settings->get('writable'),
+        $this->assertSame(['https://www.googleapis.com/calendar/v3/', '', [], 'UTC', '', ''],
+            [$settings->string('api_url'), $settings->string('shared_account'), $settings->get('writable'),
                 $settings->string('zone'), $settings->string('id_namespace'), $settings->string('legacy_marker')]);
         // the directory: nothing is the organisation's until its domains are named, and the service account acts as itself
         $this->assertSame(['https://admin.googleapis.com/admin/directory/v1/', 'https://www.googleapis.com/groups/v1/groups/', '', []],

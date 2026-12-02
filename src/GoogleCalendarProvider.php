@@ -12,6 +12,7 @@ use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarProvider;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarRef;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarRefusal;
+use SchoolOs\ModuleApi\Integration\BoundInstance;
 use SchoolOs\ModuleApi\Integration\OutboundFailure;
 use SchoolOs\ModuleApi\Integration\OutboundHttp;
 use SchoolOs\ModuleApi\Integration\Outcome;
@@ -43,9 +44,10 @@ final class GoogleCalendarProvider implements CalendarProvider
     /** @var list<string> */
     private readonly array $writable;
 
-    public function __construct(OutboundHttp $http, Settings $settings, private readonly LoggerInterface $log)
+    /** @param BoundInstance $bound the `core.calendar` instance the host built it for: its calls go out under its binding */
+    public function __construct(OutboundHttp $http, Settings $settings, BoundInstance $bound, private readonly LoggerInterface $log)
     {
-        $this->api = new CalendarApi($http, $settings->string('api_url'), $settings->string('instance'), $settings->string('shared_account'));
+        $this->api = new CalendarApi($http, $settings->string('api_url'), $bound->instance, $settings->string('shared_account'));
         $zone = $settings->string('zone');
         $this->mapping = new EventMapping(in_array($zone, DateTimeZone::listIdentifiers(), true) ? $zone : 'UTC', $settings->string('id_namespace'),
             $settings->string('legacy_marker'), $settings->string('muted_color'), $settings->string('strong_color'));
