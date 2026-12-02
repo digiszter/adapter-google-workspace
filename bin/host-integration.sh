@@ -2,7 +2,8 @@
 # The host trial: this package installed by Composer into a School OS host (a disposable copy of the host artifact of
 # .github/host-artifact, its dependencies installed, its database reachable), the host's porter calendar sync against the
 # sample Google Calendar API and its token endpoint (host-trial/mock-server.php) over TLS with the binding's pin, its
-# token grant and a fresh sample service-account key.
+# token grant and a fresh sample service-account key; the calendar's changes and a series read through the host's
+# adapters (host-trial/changes.php).
 #   MOCK_ADDRESS=10.200.0.1:8443 MOCK_SHARED=<the sample API's directory> bin/host-integration.sh <host directory>
 # DIGISZTER_CONFIG and DIGISZTER_SECRETS_DIR name the host's settings (the secrets directory is written: the key).
 # Exit code 0: every step passed. It changes the host's Composer files and database.
@@ -92,22 +93,25 @@ check cancel
 sync
 check cancelled || fail 'not deleted'
 
-step '7. read only: a change by hand is not written back'
+step '7. the calendar'"'"'s changes and a series, read through the host'"'"'s adapters'
+php "$adapter/host-trial/changes.php" || fail 'changes'
+
+step '8. read only: a change by hand is not written back'
 check byhand || fail 'by hand'
 overlay true "[]" robot@example.org
 sync
 check nowrite || fail 'read only wrote'
 
-step '8. an acting account the token grant does not allow: refused before any request'
+step '9. an acting account the token grant does not allow: refused before any request'
 overlay true "['porter@group.calendar.example.test']" someone@example.org
 sync
 check notoken || fail 'a request went out'
 
-step '9. the binding switched off: the calendar goes back to the former writer'
+step '10. the binding switched off: the calendar goes back to the former writer'
 overlay false "['porter@group.calendar.example.test']" robot@example.org
 check handback || fail 'no way back'
 
-step '10. clean up'
+step '11. clean up'
 php "$adapter/host-trial/seed.php" clean || fail 'clean up'
 rm -rf "$work"
 [ "$status" = 0 ] && echo 'host trial: every step passed' || echo 'host trial: FAILED'

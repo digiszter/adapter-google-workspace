@@ -89,13 +89,48 @@ final class CalendarApi
      */
     public function list(CalendarRef $calendar, array $query): array
     {
+        [$status, $items] = $this->pages($calendar, $query);
+        if ($status !== 200) {
+            throw new OutboundFailure(Outcome::permanent("the calendar's events could not be listed ($status)"));
+        }
+        return $items;
+    }
+
+    /**
+     * A listing and the sync token after it (`nextSyncToken`, given with the last page): with `syncToken` in the query,
+     * the events changed since that token, deleted ones too. An expired token is a 410 (`fullSyncRequired`): the status is
+     * returned, the caller starts again without it.
+     *
+     * @param array<string,string|list<string>> $query
+     * @return array{int,list<array<string,mixed>>,string} the status, the events and the next sync token
+     * @throws OutboundFailure
+     */
+    public function sync(CalendarRef $calendar, array $query): array
+    {
+        [$status, $items, $next] = $this->pages($calendar, $query);
+        if ($status !== 200 && $status !== 410) {
+            throw new OutboundFailure(Outcome::permanent("the calendar's changes could not be listed ($status)"));
+        }
+        if ($status === 200 && $next === '') {
+            throw new OutboundFailure(Outcome::permanent('the calendar API gave no sync token after the listing'));
+        }
+        return [$status, $items, $next];
+    }
+
+    /**
+     * @param array<string,string|list<string>> $query
+     * @return array{int,list<array<string,mixed>>,string} the status (the first one other than 200), the events, the sync token
+     * @throws OutboundFailure
+     */
+    private function pages(CalendarRef $calendar, array $query): array
+    {
         $items = [];
         $token = null;
         for ($page = 0; $page < self::MAX_PAGES; $page++) {
             [$status, $data] = $this->call($calendar, 'GET', $this->events($calendar),
                 $query + ['maxResults' => (string) self::PAGE] + ($token === null ? [] : ['pageToken' => $token]));
             if ($status !== 200) {
-                throw new OutboundFailure(Outcome::permanent("the calendar's events could not be listed ($status)"));
+                return [$status, [], ''];
             }
             foreach (is_array($data['items'] ?? null) ? $data['items'] : [] as $item) {
                 if (is_array($item)) {
@@ -104,7 +139,7 @@ final class CalendarApi
             }
             $token = is_string($data['nextPageToken'] ?? null) && $data['nextPageToken'] !== '' ? $data['nextPageToken'] : null;
             if ($token === null) {
-                return $items;
+                return [200, $items, Json::string($data['nextSyncToken'] ?? null)];
             }
         }
         throw new OutboundFailure(Outcome::permanent('the listing has more than '.(self::MAX_PAGES * self::PAGE).' events'));

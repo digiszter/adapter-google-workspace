@@ -300,13 +300,124 @@ final class GoogleCalendarProviderTest extends TestCase
         // an uncertain write is read back by the host: the event is either there once, or not at all
         $this->google->faults = [];
         $this->assertNull($this->provider()->find($calendar, 'porta', 'porta|1'));
-        foreach (['changes' => fn () => $this->provider()->changes($calendar, null, $from), 'series' => fn () => $this->provider()->series($calendar, 'x')] as $case => $call) {
-            try {
-                $call();
-                $this->fail($case);
-            } catch (CalendarRefusal $e) {
-                $this->assertSame(CalendarRefusal::UNSUPPORTED, $e->reason, $case);
-            }
+    }
+
+    public function testChangesAreReadAfterACursor(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $own = $provider->create($calendar, $this->event('porta|1'), false);
+        $this->google->put(self::SHARED, ['id' => 'foreign1', 'summary' => 'A person\'s event', 'start' => ['dateTime' => '2026-12-08T10:00:00', 'timeZone' => self::ZONE],
+            'end' => ['dateTime' => '2026-12-08T11:00:00', 'timeZone' => self::ZONE]]);
+        $this->google->put(self::SHARED, ['id' => 'past1', 'summary' => 'Before the window', 'start' => ['date' => '2026-11-02'], 'end' => ['date' => '2026-11-03']]);
+        $this->google->put(self::SHARED, ['id' => 'gone1', 'summary' => 'Deleted before', 'status' => 'cancelled', 'start' => ['date' => '2026-12-09'], 'end' => ['date' => '2026-12-10']]);
+
+        // without a cursor: the live events from the day on, managed and foreign, and the first cursor
+        $first = $provider->changes($calendar, null, new DateTimeImmutable('2026-12-01'));
+        $this->assertSame([(string) $own->id, 'foreign1'], array_map(static fn (CalendarEvent $e): ?string => $e->id, $first->events));
+        $this->assertSame(['porta', 'porta|1'], [$first->events[0]->owner, $first->events[0]->key]);
+        $this->assertNull($first->events[1]->owner);
+        $this->assertStringContainsString('timeMin=2026-12-01', $this->google->urls()[count($this->google->urls()) - 1]);
+
+        // the host's update, a person's change and a person's delete; nothing else
+        $provider->update($calendar, $this->found($provider, $calendar, 'porta|1')->with(['title' => 'Moved meeting']), [CalendarEvent::TITLE], false);
+        $this->google->put(self::SHARED, ['summary' => 'Changed by hand'] + $this->stored('foreign1'));
+        $this->google->put(self::SHARED, ['id' => 'new1', 'summary' => 'Added by hand', 'start' => ['date' => '2027-03-01'], 'end' => ['date' => '2027-03-02']]);
+        $this->google->send('core.calendar', 'porter', 'DELETE', FakeGoogleCalendarApi::BASE.'calendars/'.rawurlencode(self::SHARED).'/events/past1');
+        $before = count($this->google->calls);
+        $next = $provider->changes($calendar, $first->cursor, new DateTimeImmutable('2026-12-01'));
+        $byId = [];
+        foreach ($next->events as $event) {
+            $byId[(string) $event->id] = $event;
+        }
+        ksort($byId);
+        $this->assertSame([(string) $own->id, 'foreign1', 'new1', 'past1'], array_keys($byId));
+        $this->assertSame('Moved meeting', $byId[(string) $own->id]->title);
+        $this->assertSame('porta|1', $byId[(string) $own->id]->key);
+        $this->assertSame('Changed by hand', $byId['foreign1']->title);
+        $this->assertSame(CalendarEvent::CANCELLED, $byId['past1']->status, 'a deleted event, outside the first window too');
+        $sync = $this->google->calls[$before]['url'];
+        $this->assertStringContainsString('syncToken=', $sync);
+        $this->assertStringNotContainsString('timeMin', $sync, 'Google refuses a window beside a sync token');
+        $this->assertNotSame($first->cursor, $next->cursor);
+
+        // nothing changed: nothing listed
+        $this->assertSame([], $provider->changes($calendar, $next->cursor, new DateTimeImmutable('2026-12-01'))->events);
+    }
+
+    public function testAnExpiredCursorIsRefusedAndAFullListingStartsAgain(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $provider->create($calendar, $this->event('porta|1'), false);
+        $cursor = $provider->changes($calendar, null, new DateTimeImmutable('2026-12-01'))->cursor;
+        $this->google->expireSyncTokens();
+        try {
+            $provider->changes($calendar, $cursor, new DateTimeImmutable('2026-12-01'));
+            $this->fail('expired');
+        } catch (CalendarRefusal $e) {
+            $this->assertSame(CalendarRefusal::CURSOR_EXPIRED, $e->reason);
+        }
+        $again = $provider->changes($calendar, null, new DateTimeImmutable('2026-12-01'));
+        $this->assertCount(1, $again->events);
+        $this->assertSame([], $provider->changes($calendar, $again->cursor, new DateTimeImmutable('2026-12-01'))->events);
+        // the faults of a read stay the host's outcomes
+        $this->google->faults = [self::fault(503, 'backendError')];
+        try {
+            $provider->changes($calendar, $again->cursor, new DateTimeImmutable('2026-12-01'));
+            $this->fail('no answer');
+        } catch (OutboundFailure $e) {
+            $this->assertSame(Outcome::TRANSIENT, $e->outcome->kind);
+        }
+    }
+
+    public function testASeriesIsReadAsOneEventAndItsOccurrencesNameIt(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $at = static fn (string $local): array => ['dateTime' => $local, 'timeZone' => self::ZONE];
+        $this->google->put(self::SHARED, ['id' => 'weekly1', 'summary' => 'Weekly meeting', 'start' => $at('2027-01-05T08:00:00'), 'end' => $at('2027-01-05T09:00:00'),
+            'recurrence' => ['RRULE:WKST=MO;FREQ=WEEKLY;BYDAY=TU;UNTIL=20270615T000000Z', 'EXDATE;TZID=Europe/Budapest:20270112T080000,20270119T080000',
+                'EXDATE:20270126T070000Z']]);
+        $this->google->put(self::SHARED, ['id' => 'weekly1_20270105T070000Z', 'summary' => 'Weekly meeting', 'start' => $at('2027-01-05T08:00:00'),
+            'end' => $at('2027-01-05T09:00:00'), 'recurringEventId' => 'weekly1', 'originalStartTime' => $at('2027-01-05T08:00:00')]);
+        $this->google->put(self::SHARED, ['id' => 'days1', 'summary' => 'Every day', 'start' => ['date' => '2027-01-04'], 'end' => ['date' => '2027-01-05'],
+            'recurrence' => ['RRULE:FREQ=DAILY;COUNT=5', 'EXDATE;VALUE=DATE:20270106']]);
+
+        $listed = $provider->events($calendar, new DateTimeImmutable('2027-01-05'), new DateTimeImmutable('2027-01-06'));
+        $this->assertSame(['weekly1_20270105T070000Z'], array_map(static fn (CalendarEvent $e): ?string => $e->id, $listed), 'occurrences, never the series');
+        $this->assertSame('weekly1', $listed[0]->series);
+        $this->assertTrue(EventTime::at('2027-01-05T08:00', self::ZONE)->equals($listed[0]->originalStart ?? EventTime::allDay('1970-01-01')));
+
+        $series = $provider->series($calendar, 'weekly1');
+        $this->assertNotNull($series);
+        $this->assertSame('Weekly meeting', $series->title);
+        $this->assertSame('FREQ=WEEKLY;WKST=MO;BYDAY=TU;UNTIL=20270615T000000Z', $series->recurrence?->rule);
+        $this->assertSame([['date' => null, 'local' => '2027-01-12T08:00:00', 'zone' => self::ZONE], ['date' => null, 'local' => '2027-01-19T08:00:00', 'zone' => self::ZONE],
+            ['date' => null, 'local' => '2027-01-26T08:00:00', 'zone' => self::ZONE]],
+            array_map(static fn (EventTime $t): array => ['date' => $t->date, 'local' => $t->local, 'zone' => $t->zone], $series->recurrence->exceptions ?? []));
+        $days = $provider->series($calendar, 'days1');
+        $this->assertSame('FREQ=DAILY;COUNT=5', $days?->recurrence?->rule);
+        $this->assertSame(['2027-01-06'], array_map(static fn (EventTime $t): ?string => $t->date, $days->recurrence->exceptions ?? []));
+        $this->assertNull($provider->series($calendar, 'weekly1_20270105T070000Z'), 'an occurrence is no series');
+        $this->assertNull($provider->series($calendar, 'nothere'));
+
+        // a deleted occurrence among the changes: cancelled, at its series and original start
+        $cursor = $provider->changes($calendar, null, new DateTimeImmutable('2027-01-01'))->cursor;
+        $this->google->put(self::SHARED, ['id' => 'weekly1_20270105T070000Z', 'status' => 'cancelled', 'recurringEventId' => 'weekly1',
+            'originalStartTime' => $at('2027-01-05T08:00:00')]);
+        $changes = $provider->changes($calendar, $cursor, new DateTimeImmutable('2027-01-01'))->events;
+        $this->assertCount(1, $changes);
+        $this->assertSame([CalendarEvent::CANCELLED, 'weekly1'], [$changes[0]->status, $changes[0]->series]);
+
+        // a series the port cannot carry is no series read wrong
+        $this->google->put(self::SHARED, ['id' => 'extra1', 'summary' => 'With extra dates', 'start' => ['date' => '2027-01-04'], 'end' => ['date' => '2027-01-05'],
+            'recurrence' => ['RRULE:FREQ=WEEKLY', 'RDATE;VALUE=DATE:20270107']]);
+        try {
+            $provider->series($calendar, 'extra1');
+            $this->fail('RDATE');
+        } catch (OutboundFailure $e) {
+            $this->assertSame(Outcome::PERMANENT, $e->outcome->kind);
         }
     }
 

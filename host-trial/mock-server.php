@@ -2,7 +2,8 @@
 // The sample Google Calendar API and its token endpoint over TLS for the host trial: the adapter's own
 // FakeGoogleCalendarApi behind a self-signed certificate, and a token endpoint that checks the JWT bearer assertion
 // (RS256, signed with the key whose public half the trial writes to <shared>/sa-public.pem; issuer, audience, scope,
-// subject) and issues short tokens. An API call without an issued token is a 401; `Bearer by-hand` is a person's change.
+// subject) and issues short tokens. An API call without an issued token is a 401; `Bearer by-hand` is a person's change
+// (and `POST /trial/expire-sync` by hand drops every sync token, as Google may).
 // Writes its public key's pin to <shared>/pin, every call to <shared>/calls.log and the events after each call to
 // <shared>/events.json. School OS never calls a loopback address, so it listens on a private one.
 // Usage: php host-trial/mock-server.php <adapter dir> <host dir> <shared dir> <address> <port>
@@ -84,7 +85,10 @@ while (true) {
     } else {
         $bearer = preg_match('/^Bearer (\S+)$/', $headers['Authorization'] ?? '', $t) === 1 ? $t[1] : '';
         $who = $bearer === 'by-hand' ? 'by-hand' : (isset($tokens[$bearer]) ? 'token('.$tokens[$bearer].')' : 'no-token');
-        if ($who === 'no-token') {
+        if ($who === 'by-hand' && $method === 'POST' && $target === '/trial/expire-sync') {
+            $google->expireSyncTokens();
+            [$status, $answer] = [204, ''];
+        } elseif ($who === 'no-token') {
             [$status, $answer] = [401, '{"error":{"errors":[{"reason":"authError"}]}}'];
         } else {
             $response = $google->send('core.calendar', 'trial', $method, 'https://calendar.example.test'.$target,

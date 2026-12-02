@@ -15,6 +15,7 @@ use SchoolOs\ModuleApi\ExternalCalendar\CalendarRefusal;
 use SchoolOs\ModuleApi\Integration\OutboundFailure;
 use SchoolOs\ModuleApi\Integration\OutboundHttp;
 use SchoolOs\ModuleApi\Integration\Outcome;
+use SchoolOs\ModuleApi\InvalidInput;
 use SchoolOs\ModuleApi\Settings\Settings;
 
 /**
@@ -30,7 +31,10 @@ use SchoolOs\ModuleApi\Settings\Settings;
  *   properties to remove), and the write is conditional on the etag (412: `conflict`);
  * - a write to a calendar outside `writable` is refused before any request;
  * - an invitation goes out only with `$notify` and guests (`sendUpdates=all`); a delete never notifies;
- * - `changes()` and `series()` are not offered (`unsupported`).
+ * - changes: the first call lists the live events from `$from` on (one occurrence each, as the other listings) and its
+ *   cursor is Google's sync token; a later one lists what changed since (a deleted event cancelled); an expired token
+ *   (410) is `cursor_expired`;
+ * - series: the series' event at its id with its rule; an id that is no series is null.
  */
 final class GoogleCalendarProvider implements CalendarProvider
 {
@@ -152,14 +156,49 @@ final class GoogleCalendarProvider implements CalendarProvider
         }
     }
 
+    /** @throws CalendarRefusal|OutboundFailure */
     public function changes(CalendarRef $calendar, ?string $cursor, DateTimeImmutable $from): CalendarChanges
     {
-        throw new CalendarRefusal(CalendarRefusal::UNSUPPORTED, 'this provider does not read changes');
+        // Google takes no time window or filter beside a sync token; `singleEvents` stays as in the first listing
+        [$status, $items, $next] = $this->api->sync($calendar, ['singleEvents' => 'true']
+            + ($cursor === null ? ['timeMin' => $from->format(DATE_RFC3339)] : ['syncToken' => $cursor]));
+        if ($status === 410) {
+            throw new CalendarRefusal($cursor === null ? CalendarRefusal::GONE : CalendarRefusal::CURSOR_EXPIRED,
+                $cursor === null ? 'the calendar is not there' : 'the calendar needs a full listing again');
+        }
+        $events = [];
+        $skipped = 0;
+        foreach ($items as $stored) {
+            $event = $this->mapping->change($stored);
+            if ($event === null) {
+                $skipped++;
+            } elseif ($cursor !== null || $event->isLive()) {
+                $events[] = $event;
+            }
+        }
+        if ($skipped > 0) {
+            $this->log->info('Changed calendar events without a usable id or time were skipped', ['count' => $skipped]);
+        }
+        return new CalendarChanges($events, $next);
     }
 
+    /** @throws CalendarRefusal|OutboundFailure */
     public function series(CalendarRef $calendar, string $seriesId): ?CalendarEvent
     {
-        throw new CalendarRefusal(CalendarRefusal::UNSUPPORTED, 'this provider does not read series');
+        $stored = $this->stored($calendar, $seriesId);
+        if ($stored === null || ($stored['status'] ?? null) === 'cancelled') {
+            return null;
+        }
+        $event = $this->mapping->event($stored, $this->mapping->ownership($stored));
+        if ($event === null) {
+            return null;
+        }
+        try {
+            $recurrence = $this->mapping->recurrence($stored, $event->start);
+        } catch (InvalidInput $e) {
+            throw new OutboundFailure(Outcome::permanent('the series cannot be read: '.$e->getMessage()));
+        }
+        return $recurrence === null ? null : $event->with(['recurrence' => $recurrence]);
     }
 
     /**

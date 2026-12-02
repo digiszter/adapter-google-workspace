@@ -8,6 +8,7 @@ use DateTimeImmutable;
 use DateTimeZone;
 use SchoolOs\ModuleApi\ExternalCalendar\Attendee;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
+use SchoolOs\ModuleApi\ExternalCalendar\EventRecurrence;
 use SchoolOs\ModuleApi\ExternalCalendar\EventTime;
 use SchoolOs\ModuleApi\InvalidInput;
 
@@ -17,7 +18,8 @@ use SchoolOs\ModuleApi\InvalidInput;
  * private properties are left as they are. An event's id is derived from its owner and key ({@see id()}), so a create
  * is idempotent and a former writer's event of the same key is found at the same id. A timed event is written as its
  * wall time with its zone (`dateTime` without an offset, `timeZone`), read back in the zone it names; the tone is the
- * event colour; `busy` is the transparency; the version is the etag.
+ * event colour; `busy` is the transparency; the version is the etag. A series' rule is its `recurrence`: one `RRULE`
+ * and its `EXDATE`s (the port has no place for an `RDATE` or an `EXRULE`).
  */
 final class EventMapping
 {
@@ -146,6 +148,60 @@ final class EventMapping
     }
 
     /**
+     * A changed event of a sync listing: a live one as {@see event()} reads it, a deleted one
+     * {@see CalendarEvent::CANCELLED} (Google gives little more than its id; a deleted occurrence its series and original
+     * start, which stand for its time too). Null when it has no usable id or time.
+     *
+     * @param array<string,mixed> $stored
+     */
+    public function change(array $stored): ?CalendarEvent
+    {
+        if (($stored['status'] ?? null) !== 'cancelled') {
+            return $this->event($stored, $this->ownership($stored));
+        }
+        $original = Json::objectAt($stored['originalStartTime'] ?? null);
+        $placeholder = $original !== [] ? $original : ['date' => '1970-01-01'];
+        $event = $this->event($stored + ['start' => $placeholder, 'end' => $placeholder], $this->ownership($stored));
+        return $event?->with(['status' => CalendarEvent::CANCELLED]);
+    }
+
+    /**
+     * A series' rule and its removed occurrences (an `EXDATE` without a zone is in the series' zone, a UTC one is read in
+     * it), null when the event is no series.
+     *
+     * @param array<string,mixed> $stored
+     * @throws InvalidInput when the series has a rule the port cannot carry
+     */
+    public function recurrence(array $stored, EventTime $start): ?EventRecurrence
+    {
+        $rules = [];
+        $exceptions = [];
+        foreach (is_array($stored['recurrence'] ?? null) ? $stored['recurrence'] : [] as $line) {
+            $line = trim(Json::string($line));
+            [$head, $value] = explode(':', $line, 2) + [1 => ''];
+            $parameters = explode(';', $head);
+            $name = strtoupper(array_shift($parameters));
+            if ($name === 'RRULE') {
+                $rules[] = $value;
+            } elseif ($name === 'EXDATE') {
+                array_push($exceptions, ...self::dates($parameters, $value, $start->zone ?? $this->zone));
+            } elseif ($line !== '') {
+                throw new InvalidInput("A series' $name is not carried by the port.");
+            }
+        }
+        if ($rules === []) {
+            return null;
+        }
+        if (count($rules) > 1) {
+            throw new InvalidInput('A series with more than one rule is not carried by the port.');
+        }
+        // FREQ first, as the port's rule is written
+        $parts = explode(';', $rules[0]);
+        usort($parts, static fn (string $a, string $b): int => (int) !str_starts_with($a, 'FREQ=') <=> (int) !str_starts_with($b, 'FREQ='));
+        return new EventRecurrence(implode(';', $parts), $exceptions);
+    }
+
+    /**
      * The resource's fields of the event's named fields ({@see CalendarEvent::FIELDS}); for a patch a cleared field is a
      * null (Google's way of removing it).
      *
@@ -211,6 +267,42 @@ final class EventMapping
         $edge = $time->isAllDay() ? ['date' => $time->date, 'dateTime' => null, 'timeZone' => null]
             : ['date' => null, 'dateTime' => $time->local, 'timeZone' => $time->zone];
         return $patch ? $edge : array_filter($edge, static fn (?string $value): bool => $value !== null);
+    }
+
+    /**
+     * The dates of an `EXDATE` line: `VALUE=DATE` (or eight digits) a day, else a wall time in its `TZID` (the series'
+     * zone without one), or a UTC time (`Z`) read in the series' zone.
+     *
+     * @param list<string> $parameters
+     * @return list<EventTime>
+     */
+    private static function dates(array $parameters, string $value, string $zone): array
+    {
+        $named = $zone;
+        $day = false;
+        foreach ($parameters as $parameter) {
+            [$key, $setting] = explode('=', $parameter, 2) + [1 => ''];
+            $key = strtoupper($key);
+            if ($key === 'TZID' && in_array($setting, DateTimeZone::listIdentifiers(), true)) {
+                $named = $setting;
+            } elseif ($key === 'VALUE') {
+                $day = strtoupper($setting) === 'DATE';
+            }
+        }
+        $times = [];
+        foreach (array_filter(explode(',', $value)) as $date) {
+            if ($day || preg_match('/^\d{8}$/', $date) === 1) {
+                $times[] = EventTime::allDay(substr($date, 0, 4).'-'.substr($date, 4, 2).'-'.substr($date, 6, 2));
+                continue;
+            }
+            $utc = str_ends_with($date, 'Z');
+            $instant = DateTimeImmutable::createFromFormat('!Ymd\THis', rtrim($date, 'Z'), new DateTimeZone($utc ? 'UTC' : $named));
+            if ($instant === false) {
+                throw new InvalidInput("An EXDATE is not a date: $date");
+            }
+            $times[] = EventTime::of($instant, $utc ? $zone : $named);
+        }
+        return $times;
     }
 
     /** @param array<string,mixed> $edge */
