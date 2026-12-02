@@ -144,6 +144,27 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
     }
 
+    public function testWithAFormerWritersMarkerAKeyNotBeginningWithItsOwnerKeepsTheFormerWritersId(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        // the former writer derived every id from the key alone, also where the key names something else than the owner
+        $legacyId = 'dg'.sha1('substitution|3|2026-12-07');
+        $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Old title', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
+            'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'extendedProperties' => ['private' => ['legacy' => 'timetable']]]);
+        $provider = $this->provider(['legacy_marker' => 'legacy']);
+        $found = $provider->find($calendar, 'timetable', 'substitution|3|2026-12-07');
+        $this->assertSame([$legacyId, 'timetable', 'substitution|3|2026-12-07'], [$found?->id, $found?->owner, $found?->key]);
+        $this->google->calls = [];
+        $taken = $provider->create($calendar, $this->event('substitution|3|2026-12-07', changes: ['owner' => 'timetable']), false);
+        $this->assertSame([$legacyId, 'Sample meeting'], [$taken->id, $taken->title], 'taken over at its id, not written as a new event');
+        $this->assertSame(['POST /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events', 'PATCH /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events/'.$legacyId],
+            $this->google->writes());
+        $new = $provider->create($calendar, $this->event('group|5', changes: ['owner' => 'timetable']), false);
+        $this->assertSame('dg'.sha1('group|5'), $new->id, 'a new event at the id the former writer derives');
+        // without the marker the owner keeps the ids of two owners apart
+        $this->assertSame('dg'.sha1('timetable|group|6'), $this->provider()->create($calendar, $this->event('group|6', changes: ['owner' => 'timetable']), false)->id);
+    }
+
     public function testIdsKeepOwnersApartAndANamespaceKeepsInstallationsApart(): void
     {
         $calendar = CalendarRef::shared(self::SHARED);

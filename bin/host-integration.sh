@@ -3,7 +3,8 @@
 # .github/host-artifact, its dependencies installed, its database reachable), the host's porter calendar sync against the
 # sample Google Calendar API and its token endpoint (host-trial/mock-server.php) over TLS with the binding's pin, its
 # token grant and a fresh sample service-account key; the calendar's changes and a series read through the host's
-# adapters (host-trial/changes.php).
+# adapters (host-trial/changes.php); the teacher's and a booking label's calendar through the same installed adapter
+# under their own binding instances (host-trial/instances.php).
 #   MOCK_ADDRESS=10.200.0.1:8443 MOCK_SHARED=<the sample API's directory> bin/host-integration.sh <host directory>
 # DIGISZTER_CONFIG and DIGISZTER_SECRETS_DIR name the host's settings (the secrets directory is written: the key).
 # Exit code 0: every step passed. It changes the host's Composer files and database.
@@ -34,7 +35,26 @@ php bin/modules.php check > "$work/modules-check.txt" 2>&1 || { cat "$work/modul
 grep -E "^google_workspace: digiszter/adapter-google-workspace $version" "$work/modules-check.txt" || { cat "$work/modules-check.txt"; fail 'the check does not list the module'; }
 
 pin="$(cat "$MOCK_SHARED/pin")"
-overlay() {   # $1: the binding switched on, $2: writable, $3: the acting account
+overlay() {   # $1: the porter's binding switched on, $2: writable, $3: the acting account
+    binding() {   # $1: the instance, $2: switched on, $3: the token grant's subjects
+        cat <<YAML
+      $1:
+        enabled: $2
+        transport: in_process
+        provider: google_workspace.calendar
+        credentials: [{secret: calendar_service_account}]
+        endpoints:
+          - {url: 'https://${MOCK_ADDRESS}/calendar/v3/', lan: true, tls_pin: '$pin'}
+          - {url: 'https://${MOCK_ADDRESS}/token', lan: true, tls_pin: '$pin'}
+        timeout: 10
+        auth:
+          kind: jwt_bearer
+          token_url: 'https://${MOCK_ADDRESS}/token'
+          issuer: calendar-sync@example-project.example.org
+          scope: 'https://www.googleapis.com/auth/calendar.events'
+          subjects: $3
+YAML
+    }
     cat > "$work/overlay.yaml" <<YAML
 integrations:
   calendar: {enabled: true}
@@ -50,21 +70,9 @@ modules:
 adapters:
   core:
     calendar:
-      porter:
-        enabled: $1
-        transport: in_process
-        provider: google_workspace.calendar
-        credentials: [{secret: calendar_service_account}]
-        endpoints:
-          - {url: 'https://${MOCK_ADDRESS}/calendar/v3/', lan: true, tls_pin: '$pin'}
-          - {url: 'https://${MOCK_ADDRESS}/token', lan: true, tls_pin: '$pin'}
-        timeout: 10
-        auth:
-          kind: jwt_bearer
-          token_url: 'https://${MOCK_ADDRESS}/token'
-          issuer: calendar-sync@example-project.example.org
-          scope: 'https://www.googleapis.com/auth/calendar.events'
-          subjects: [robot@example.org]
+$(binding porter "$1" '[robot@example.org]')
+$(binding teacher true "['@staff.example.test']")
+$(binding label true '[robot@example.org]')
 YAML
     export DIGISZTER_CONFIG="$base:$work/overlay.yaml"
 }
@@ -95,22 +103,33 @@ check cancelled || fail 'not deleted'
 step '7. the calendar'"'"'s changes and a series, read through the host'"'"'s adapters'
 php "$adapter/host-trial/changes.php" || fail 'changes'
 
-step '8. read only: a change by hand is not written back'
+step '8. the teacher'"'"'s and a booking label'"'"'s calendar, each under its own binding instance'
+overlay true "['porter@group.calendar.example.test', 'label@group.calendar.example.test', '@staff.example.test']" robot@example.org
+instances() { : > "$MOCK_SHARED/calls.log"; php "$adapter/host-trial/instances.php" "$@"; }
+instances seed || fail 'the label and the former events'
+instances teacher || fail 'the teacher calendar'
+instances teacher-again || fail 'the teacher calendar wrote again'
+instances label || fail 'the label calendar'
+instances label-again || fail 'the label calendar wrote again'
+overlay true "['porter@group.calendar.example.test']" robot@example.org
+
+step '9. read only: a change by hand is not written back'
 check byhand || fail 'by hand'
 overlay true "[]" robot@example.org
 sync
 check nowrite || fail 'read only wrote'
 
-step '9. an acting account the token grant does not allow: refused before any request'
+step '10. an acting account the token grant does not allow: refused before any request'
 overlay true "['porter@group.calendar.example.test']" someone@example.org
 sync
 check notoken || fail 'a request went out'
 
-step '10. the binding switched off: the calendar goes back to the former writer'
+step '11. the binding switched off: the calendar goes back to the former writer'
 overlay false "['porter@group.calendar.example.test']" robot@example.org
 check handback || fail 'no way back'
 
-step '11. clean up'
+step '12. clean up'
+php "$adapter/host-trial/instances.php" clean || fail 'clean up'
 php "$adapter/host-trial/seed.php" clean || fail 'clean up'
 rm -rf "$work"
 [ "$status" = 0 ] && echo 'host trial: every step passed' || echo 'host trial: FAILED'

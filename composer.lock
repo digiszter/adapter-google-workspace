@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "f541425571d3510130f8fc852f36bd4c",
+    "content-hash": "a1794d3dc23f19d369040f16f2f4895d",
     "packages": [
         {
             "name": "psr/clock",

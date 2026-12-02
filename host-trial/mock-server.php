@@ -4,8 +4,9 @@
 // (RS256, signed with the key whose public half the trial writes to <shared>/sa-public.pem; issuer, audience, scope,
 // subject) and issues short tokens. An API call without an issued token is a 401; `Bearer by-hand` is a person's change
 // (and `POST /trial/expire-sync` by hand drops every sync token, as Google may).
-// Writes its public key's pin to <shared>/pin, every call to <shared>/calls.log and the events after each call to
-// <shared>/events.json. School OS never calls a loopback address, so it listens on a private one.
+// Writes its public key's pin to <shared>/pin, every call to <shared>/calls.log and the events and the invited guests after
+// each call to <shared>/events.json and <shared>/invited.json. School OS never calls a loopback address, so it listens on
+// a private one.
 // Usage: php host-trial/mock-server.php <adapter dir> <host dir> <shared dir> <address> <port>
 declare(strict_types=1);
 
@@ -99,6 +100,7 @@ while (true) {
     }
     file_put_contents($shared.'/calls.log', $log."\n", FILE_APPEND);
     file_put_contents($shared.'/events.json', json_encode($google->events));
+    file_put_contents($shared.'/invited.json', json_encode($google->invited));
     fwrite($client, "HTTP/1.1 $status X\r\nContent-Type: application/json\r\nContent-Length: ".strlen($answer)."\r\nConnection: close\r\n\r\n".$answer);
     fclose($client);
 }
