@@ -24,8 +24,8 @@ binding's token grant); the adapter only names the account a call acts as.
 
 **Ownership.** An event School OS manages carries private extended properties: `sos_owner` (its owner), `sos_key` (its
 key), and `sos_p_<name>` for the owner's own properties. Its id is derived from the owner and the key
-(`dg` + SHA-1, a valid Google event id), so a lost answer never creates a second event: the retried insert finds the
-first one (409). Every other event is foreign: it is listed for the host to read, and never written or deleted.
+(`dg` + SHA-1, a valid Google event id; with `legacy_marker`, from the key alone, as the former writer did), so a lost
+answer never creates a second event: the retried insert finds the first one (409). Every other event is foreign: it is listed for the host to read, and never written or deleted.
 `id_namespace` mixes the installation into the new ids where two installations write one calendar.
 
 **Writes.** An update or a delete reads the event first, checks that it is the owner's (and the version the host
@@ -107,7 +107,7 @@ Google, replace the secret file, remove the old key.
 
 ```sh
 composer config repositories.adapter-google-workspace vcs https://github.com/digiszter/adapter-google-workspace
-composer require digiszter/adapter-google-workspace:^0.1
+composer require digiszter/adapter-google-workspace:^0.2
 ```
 
 Set the module
@@ -117,7 +117,8 @@ Compare what School OS would manage with the calendar, then name the calendar in
 **Taking over from a former writer.** Where the institution's former built-in writer kept the calendar, set
 `legacy_marker` to its marker and leave `id_namespace` empty. An event at a key's id that carries the marker with the
 owner's name, and no `sos_owner`, is the same event: the first round takes it over in one write (no second event, no
-invitation). New events carry the marker too, at the ids the former writer derives. Let the former writer run its last
+invitation). With the marker set, every id is the former writer's, derived from the key alone, whatever the key begins
+with (a key need not name its owner). New events carry the marker too, at the ids the former writer derives. Let the former writer run its last
 round right before the binding is switched on: an event of a booking it already gave up stays foreign, and is left
 alone.
 
@@ -252,7 +253,8 @@ restore the host only reads and compares; it never suspends, deletes or grants a
 
 | adapter-google-workspace | core.calendar | core.directory | module API | School OS host |
 |---|---|---|---|---|
-| 0.1 | 1.0 | 1.0 | ^2.2 | with the token grant, the bound instance and the directory gate: the host of `.github/host-artifact` or later |
+| 0.2 | 1.0 | 1.0 | ^2.2 | with the token grant, the bound instance and the directory gate: the host of `.github/host-artifact` or later |
+| 0.1 | 1.0 | 1.0 | ^2.2 | the same |
 
 The module API (`school-os/module-api`) and its test kit (`school-os/module-testkit`, a development dependency only) are
 their released versions, from their own repositories; `composer.lock` names the ones the CI tests. A new release of
@@ -282,7 +284,10 @@ School OS never calls a loopback one. The steps: install and `bin/modules.php ch
 writer's event taken over in one write, a new one created at the former writer's id with its marker, a person's event
 and a former orphan left alone, one token for the run); a quiet second round; a change by hand restored in the host's
 fields only; a booking leaving the desk deleted; the calendar's changes after a cursor and a series, read through the
-host's adapters (`host-trial/changes.php`: no host job reads them yet); read only (`writable: []`: refused, nothing
+host's adapters (`host-trial/changes.php`: no host job reads them yet); the teacher's and a booking label's calendar
+through the same installed adapter under their own binding instances (`host-trial/instances.php`: the former writer's
+events taken over at their ids, also for keys that do not begin with the owner, a guest invited once, a person's event
+left alone, a quiet second round); read only (`writable: []`: refused, nothing
 written); an account the grant does not allow (no request at all); the binding switched off (the calendar back to the
 former writer).
 

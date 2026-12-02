@@ -26,10 +26,10 @@ function trial_call(string $method, string $path, ?array $body = null): array
     return [$status, (array) json_decode($answer, true)];
 }
 
-/** @return array<string,array<string,mixed>> the sample calendar's events, cancelled ones too */
-function trial_events(): array
+/** @return array<string,array<string,mixed>> a sample calendar's events (the porter's, unless named), cancelled ones too */
+function trial_events(string $calendar = TRIAL_CALENDAR): array
 {
-    return (array) (json_decode((string) file_get_contents(trial_shared().'/events.json'), true)[TRIAL_CALENDAR] ?? []);
+    return (array) (json_decode((string) file_get_contents(trial_shared().'/events.json'), true)[$calendar] ?? []);
 }
 
 /** @return list<string> the calls since the log was emptied */

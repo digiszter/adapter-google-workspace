@@ -40,12 +40,12 @@ final class EventMapping
 
     /**
      * The id of an owner's event of a key: `dg` and a SHA-1 in hex (Google's base32hex alphabet), of the key when it
-     * already begins with `<owner>|` (the host's keys do; the ids of the former writer), else of `<owner>|<key>`; with
-     * a namespace, of `<namespace>|…`.
+     * already begins with `<owner>|`, or when a former writer's marker is set (its ids are of the key alone, whatever the
+     * key begins with), else of `<owner>|<key>`; with a namespace, of `<namespace>|…`.
      */
     public function id(string $owner, string $key): string
     {
-        $name = str_starts_with($key, $owner.'|') ? $key : $owner.'|'.$key;
+        $name = $this->legacyMarker !== '' || str_starts_with($key, $owner.'|') ? $key : $owner.'|'.$key;
         return 'dg'.sha1($this->namespace === '' ? $name : $this->namespace.'|'.$name);
     }
 

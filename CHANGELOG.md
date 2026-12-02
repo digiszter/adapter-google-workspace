@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0 (2026-12-02)
+
+- With `legacy_marker` set, every event id is the former writer's, derived from the key alone, also for a key that does
+  not begin with its owner; before, such a key's id was derived from `<owner>|<key>`, so taking over a former writer's
+  calendar wrote those events anew and left the former ones foreign. Without the marker the ids are unchanged. The way
+  back: 0.1.0 (an event this version took over keeps its id and its properties).
+- The host trial also syncs a teacher's and a booking label's calendar through the same installed adapter, each under
+  its own binding instance (`host-trial/instances.php`).
+
 ## 0.1.0 (2026-12-02)
 
 - The `google_workspace.calendar` provider of `core.calendar` 1.0 on Google Calendar: managed events in shared and
