@@ -5,8 +5,10 @@
 // guest invited by the calendar, a person's event left alone, and a second round that writes nothing. Then a bound event
 // (`linked`, `linked-gone`): an event made in the label's calendar by hand and bound by the host to a booking of its own;
 // the booking's fields and guest written over it in place (the event stays the calendar's, with what people added there),
-// and the booking cancelled: the host's guest taken off first, then the event deleted.
-// Usage: php <adapter>/host-trial/instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|linked-gone|clean
+// and the booking cancelled: the host's guest taken off first, then the event deleted. And an event made in the label's
+// calendar by hand (`watched`): the host's watcher job reads the calendar through the adapter's changes and brings it in as
+// a booking bound to it, writing nothing; the label's round after it writes nothing either.
+// Usage: php <adapter>/host-trial/instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|watched|linked-gone|clean
 //   (in the host directory, with MOCK_SHARED and MOCK_ADDRESS; `seed` after seed.php: it books in its sample room)
 declare(strict_types=1);
 require getcwd().'/bootstrap.php';
@@ -23,6 +25,7 @@ const LABEL = 'Sample label';
 const GUEST = 'guest@staff.example.test';
 const HAND = 'hand@example.org';
 const LINKED = 'linked0003';
+const WATCHED = 'watched0004';
 
 $ok = true;
 $expect = static function (bool $condition, string $what) use (&$ok): void {
@@ -160,6 +163,24 @@ switch ($argv[1] ?? '') {
         $expect(($private['their'] ?? '') === 'kept' && ($private['sos_p_guests'] ?? '') === GUEST && !isset($private['sos_owner'], $private['sos_key']),
             'the calendar\'s properties kept, the host\'s guest marked; it stays the calendar\'s event (no owner, no key)');
         break;
+    case 'watched':
+        // made in the calendar by hand, naming the sample room: the watcher brings it in (in the importer's name), the rest is listed
+        $s = $state();
+        $made = trial_call('POST', 'calendars/'.rawurlencode(LABEL_CALENDAR).'/events', ['id' => WATCHED, 'summary' => '101. Made in the calendar',
+            'start' => $at($day(3), '09:00'), 'end' => $at($day(3), '10:00')]);
+        file_put_contents(trial_shared().'/calls.log', '');
+        passthru('php bin/utemezo.php --futtat cimkenaptar-figyelo', $code);
+        $booking = $db->fetch("SELECT f.foglalasid, f.allapot, f.kezdes, f.vege, f.cimkeid, g.importalt FROM teremfoglalasok f JOIN teremfoglalas_google g USING (foglalasid)
+            WHERE f.cim = 'Made in the calendar' AND f.datum = ? AND g.naptar = ? AND g.esemeny = ?", [$day(3), LABEL_CALENDAR, WATCHED]);
+        $expect($made[0] === 200 && $code === 0 && $writes() === [], 'the watcher ran with the integration off and the binding on, and only read: '.implode(' | ', $writes()));
+        $expect($booking !== null && [$booking['allapot'], $booking['kezdes'], $booking['vege'], (int) $booking['cimkeid'], (int) $booking['importalt']]
+            === ['jovahagyva', '09:00', '10:00', $s['label'], 1], 'the event brought in as an approved booking of the label, bound to it as imported');
+        $expect($db->fetch("SELECT 1 AS x FROM teremfoglalas_google_jelzesek WHERE cimkeid = ? AND ok = 'nincs_terem' AND cim = 'Added by hand' AND lezarva IS NULL", [$s['label']]) !== null,
+            'the person\'s event (no room in its title) listed as not brought in');
+        file_put_contents(trial_shared().'/calls.log', '');
+        $labelRound();
+        $expect($writes() === [], 'the label\'s round leaves the brought-in event alone (the same fingerprints): '.implode(' | ', $writes()));
+        break;
     case 'linked-gone':
         $s = $state();
         $db->execute("UPDATE teremfoglalasok SET allapot = 'lemondva' WHERE foglalasid = ?", [$s['linked']]);
@@ -178,11 +199,12 @@ switch ($argv[1] ?? '') {
         $db->execute('DELETE FROM teremfoglalasok WHERE cimkeid = ?', [$label]);
         $db->execute('DELETE FROM foglalas_cimkek WHERE cimkeid = ?', [$label]);
         $db->execute('DELETE FROM google_naptar_valtozasok WHERE tanarid = ?', [NaptarValtozas::LABEL_BOOKINGS.$label]);
+        $db->execute('DELETE FROM teremfoglalas_google_jelzesek WHERE cimkeid = ?', [$label]);
         $db->execute("DELETE FROM calendar_sync_state WHERE instance IN ('teacher', 'label')");
         echo "  cleaned\n";
         break;
     default:
-        fwrite(STDERR, "usage: instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|linked-gone|clean\n");
+        fwrite(STDERR, "usage: instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|watched|linked-gone|clean\n");
         exit(2);
 }
 exit($ok ? 0 : 1);

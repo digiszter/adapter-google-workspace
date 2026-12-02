@@ -113,6 +113,7 @@ instances label || fail 'the label calendar'
 instances label-again || fail 'the label calendar wrote again'
 instances linked || fail 'the bound event'
 instances linked-again || fail 'the bound event written again'
+instances watched || fail 'an event made in the label calendar brought in by the watcher'
 instances linked-gone || fail 'the bound event of a cancelled booking'
 overlay true "['porter@group.calendar.example.test']" robot@example.org
 

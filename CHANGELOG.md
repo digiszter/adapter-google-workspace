@@ -15,7 +15,8 @@
   so the host sees its own guests on an event it bound.
 - The host trial binds a booking to an event made in the label's calendar by hand: the booking's fields and guest
   written over it in place, what was added in the calendar kept, and the event deleted when the booking is cancelled
-  (`host-trial/instances.php linked`).
+  (`host-trial/instances.php linked`). And an event made in the label's calendar by hand is brought in by the host's
+  watcher job through the adapter's `changes`, as a booking bound to it, with nothing written (`watched`).
 - Needs the module API and test kit 2.3; the way back is 0.2.0, which does not declare `bound` (a host then refuses the
   bindings that need it).
 
