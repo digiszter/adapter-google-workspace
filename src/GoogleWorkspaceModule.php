@@ -6,7 +6,6 @@ namespace SchoolOsAdapter\GoogleWorkspace;
 
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarProvider;
 use SchoolOs\ModuleApi\ExternalDirectory\DirectoryProvider;
-use SchoolOs\ModuleApi\Integration\Adapters;
 use SchoolOs\ModuleApi\Integration\IntegrationAdapter;
 use SchoolOs\ModuleApi\Manifest;
 use SchoolOs\ModuleApi\Module;
@@ -43,8 +42,6 @@ final class GoogleWorkspaceModule implements Module
             GoogleDirectoryProvider::class, GoogleDirectoryProvider::CAPABILITIES));
         $registrar->setting('api_url', Setting::string()->pattern('~^https://[^\s/?#@]+/([^\s?#]*/)?$~')
             ->default('https://www.googleapis.com/calendar/v3/')->describe('the Calendar API\'s base address (ending in /); the binding\'s endpoints allow it'));
-        $registrar->setting('instance', Setting::string()->pattern('/^[a-z][a-z0-9_]{0,39}$/')->default(Adapters::DEFAULT)
-            ->example('porter')->describe('the binding instance of core.calendar it serves (adapters.core.calendar.<instance>)'));
         $registrar->setting('shared_account', Setting::string()->pattern('/^([^@\s]+@[^@\s]+\.[^@\s]+)?$/')->default('')
             ->example('calendar-robot@example.org')->describe('the account it writes the shared calendars as (the token grant must allow it); empty: the service account itself'));
         $registrar->setting('writable', Setting::listOf(Setting::string()->pattern('/^[\x21-\x7E]{1,255}$/'))->default([])
