@@ -2,8 +2,13 @@
 // The teacher's and a booking label's calendar through the same installed adapter, each under its own binding instance
 // (`teacher`, `label`): the former writer's events taken over at their ids (keys beginning with the owner, and keys that
 // do not: `substitution|…`-like and a booking group's), new events created at the ids the former writer derives, a
-// guest invited by the calendar, a person's event left alone, and a second round that writes nothing.
-// Usage: php <adapter>/host-trial/instances.php seed|teacher|teacher-again|label|label-again|clean
+// guest invited by the calendar, a person's event left alone, and a second round that writes nothing. Then a bound event
+// (`linked`, `linked-gone`): an event made in the label's calendar by hand and bound by the host to a booking of its own;
+// the booking's fields and guest written over it in place (the event stays the calendar's, with what people added there),
+// and the booking cancelled: the host's guest taken off first, then the event deleted. And an event made in the label's
+// calendar by hand (`watched`): the host's watcher job reads the calendar through the adapter's changes and brings it in as
+// a booking bound to it, writing nothing; the label's round after it writes nothing either.
+// Usage: php <adapter>/host-trial/instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|watched|linked-gone|clean
 //   (in the host directory, with MOCK_SHARED and MOCK_ADDRESS; `seed` after seed.php: it books in its sample room)
 declare(strict_types=1);
 require getcwd().'/bootstrap.php';
@@ -18,6 +23,9 @@ const TEACHER = 'teacher@staff.example.test';
 const LABEL_CALENDAR = 'label@group.calendar.example.test';
 const LABEL = 'Sample label';
 const GUEST = 'guest@staff.example.test';
+const HAND = 'hand@example.org';
+const LINKED = 'linked0003';
+const WATCHED = 'watched0004';
 
 $ok = true;
 $expect = static function (bool $condition, string $what) use (&$ok): void {
@@ -100,6 +108,7 @@ switch ($argv[1] ?? '') {
         break;
     case 'teacher-again':
     case 'label-again':
+    case 'linked-again':
         file_put_contents(trial_shared().'/calls.log', '');
         $argv[1] === 'teacher-again' ? $teacherSync() : $labelRound();
         $expect($writes() === [], 'nothing written');
@@ -125,17 +134,77 @@ switch ($argv[1] ?? '') {
             'the guest of the booking\'s note on its event, invited by the calendar once');
         $expect(($events['personal0002']['summary'] ?? '') === 'Added by hand' && !isset($events['personal0002']['extendedProperties']), 'the person\'s event untouched');
         break;
+    case 'linked':
+        // a booking bound to an event made in the calendar (as an import binds them): first seen with a fingerprint not its own
+        $s = $state();
+        $room = (int) ($db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 101'")['teremid'] ?? 0);
+        $user = (int) ($db->fetch('SELECT MIN(felhasznaloid) AS id FROM digiszter_felhasznalok')['id'] ?? 1);
+        $db->execute("INSERT INTO teremfoglalasok (teremid, datum, kezdes, vege, cim, felhasznaloid, allapot, cimkeid, megjegyzes, letrehozva)
+            VALUES (?, ?, '16:00', '17:00', 'Sample linked', ?, 'jovahagyva', ?, ?, UNIX_TIMESTAMP())", [$room, $day(2), $user, $s['label'], 'With @'.GUEST]);
+        $booking = (int) $db->fetch('SELECT MAX(foglalasid) AS id FROM teremfoglalasok')['id'];
+        $db->execute('INSERT INTO teremfoglalas_meghivottak (foglalasid, email) VALUES (?, ?)', [$booking, GUEST]);
+        $made = trial_call('POST', 'calendars/'.rawurlencode(LABEL_CALENDAR).'/events', ['id' => LINKED, 'summary' => 'Made by hand', 'description' => 'Their notes',
+            'start' => $at($day(2), '15:30'), 'end' => $at($day(2), '17:00'), 'attendees' => [['email' => HAND]], 'extendedProperties' => ['private' => ['their' => 'kept']]]);
+        $db->execute("INSERT INTO teremfoglalas_google (foglalasid, naptar, esemeny, lenyomat, google_lenyomat, importalt) VALUES (?, ?, ?, 'imported', '', 1)",
+            [$booking, LABEL_CALENDAR, LINKED]);
+        file_put_contents(trial_shared().'/instances.json', json_encode($s + ['linked' => $booking]));
+        file_put_contents(trial_shared().'/calls.log', '');
+        $labelRound();
+        $p = $path(LABEL_CALENDAR).'/'.LINKED;
+        $robot = 'token(robot@example.org)';
+        $expect($made[0] === 200 && $writes() === ["PATCH $p $robot 200", "PATCH $p $robot 200"],
+            'the bound event written in place: its fields, then the host\'s guest; nothing created: '.implode(' | ', $writes()));
+        $event = trial_events(LABEL_CALENDAR)[LINKED] ?? [];
+        $private = $event['extendedProperties']['private'] ?? [];
+        $expect(str_contains((string) ($event['summary'] ?? ''), 'Sample linked') && ($event['start']['dateTime'] ?? '') === $day(2).'T16:00:00'
+            && ($event['description'] ?? '') === 'Their notes', 'the booking\'s title and time over it, its description kept');
+        $expect(array_column($event['attendees'] ?? [], 'email') === [HAND, GUEST] && array_slice((array) json_decode((string) @file_get_contents(trial_shared().'/invited.json'), true), 1)
+            === [HAND, GUEST], 'the guest of the booking\'s note added, the one added by hand kept (the guest list sent with its invitations)');
+        $expect(($private['their'] ?? '') === 'kept' && ($private['sos_p_guests'] ?? '') === GUEST && !isset($private['sos_owner'], $private['sos_key']),
+            'the calendar\'s properties kept, the host\'s guest marked; it stays the calendar\'s event (no owner, no key)');
+        break;
+    case 'watched':
+        // made in the calendar by hand, naming the sample room: the watcher brings it in (in the importer's name), the rest is listed
+        $s = $state();
+        $made = trial_call('POST', 'calendars/'.rawurlencode(LABEL_CALENDAR).'/events', ['id' => WATCHED, 'summary' => '101. Made in the calendar',
+            'start' => $at($day(3), '09:00'), 'end' => $at($day(3), '10:00')]);
+        file_put_contents(trial_shared().'/calls.log', '');
+        passthru('php bin/utemezo.php --futtat cimkenaptar-figyelo', $code);
+        $booking = $db->fetch("SELECT f.foglalasid, f.allapot, f.kezdes, f.vege, f.cimkeid, g.importalt FROM teremfoglalasok f JOIN teremfoglalas_google g USING (foglalasid)
+            WHERE f.cim = 'Made in the calendar' AND f.datum = ? AND g.naptar = ? AND g.esemeny = ?", [$day(3), LABEL_CALENDAR, WATCHED]);
+        $expect($made[0] === 200 && $code === 0 && $writes() === [], 'the watcher ran with the integration off and the binding on, and only read: '.implode(' | ', $writes()));
+        $expect($booking !== null && [$booking['allapot'], $booking['kezdes'], $booking['vege'], (int) $booking['cimkeid'], (int) $booking['importalt']]
+            === ['jovahagyva', '09:00', '10:00', $s['label'], 1], 'the event brought in as an approved booking of the label, bound to it as imported');
+        $expect($db->fetch("SELECT 1 AS x FROM teremfoglalas_google_jelzesek WHERE cimkeid = ? AND ok = 'nincs_terem' AND cim = 'Added by hand' AND lezarva IS NULL", [$s['label']]) !== null,
+            'the person\'s event (no room in its title) listed as not brought in');
+        file_put_contents(trial_shared().'/calls.log', '');
+        $labelRound();
+        $expect($writes() === [], 'the label\'s round leaves the brought-in event alone (the same fingerprints): '.implode(' | ', $writes()));
+        break;
+    case 'linked-gone':
+        $s = $state();
+        $db->execute("UPDATE teremfoglalasok SET allapot = 'lemondva' WHERE foglalasid = ?", [$s['linked']]);
+        file_put_contents(trial_shared().'/calls.log', '');
+        $labelRound();
+        $p = $path(LABEL_CALENDAR).'/'.LINKED;
+        $robot = 'token(robot@example.org)';
+        $expect($writes() === ["PATCH $p $robot 200", "DELETE $p $robot 204"], 'the cancelled booking\'s event: the host\'s guest off, then deleted: '.implode(' | ', $writes()));
+        $event = trial_events(LABEL_CALENDAR)[LINKED] ?? [];
+        $expect(($event['status'] ?? '') === 'cancelled' && array_column($event['attendees'] ?? [], 'email') === [HAND], 'deleted, the hand guest left');
+        break;
     case 'clean':
         $label = (int) ($db->fetch('SELECT cimkeid FROM foglalas_cimkek WHERE nev = ?', [LABEL])['cimkeid'] ?? 0);
         $db->execute('DELETE m FROM teremfoglalas_meghivottak m JOIN teremfoglalasok f USING (foglalasid) WHERE f.cimkeid = ?', [$label]);
+        $db->execute('DELETE g FROM teremfoglalas_google g JOIN teremfoglalasok f USING (foglalasid) WHERE f.cimkeid = ?', [$label]);
         $db->execute('DELETE FROM teremfoglalasok WHERE cimkeid = ?', [$label]);
         $db->execute('DELETE FROM foglalas_cimkek WHERE cimkeid = ?', [$label]);
         $db->execute('DELETE FROM google_naptar_valtozasok WHERE tanarid = ?', [NaptarValtozas::LABEL_BOOKINGS.$label]);
+        $db->execute('DELETE FROM teremfoglalas_google_jelzesek WHERE cimkeid = ?', [$label]);
         $db->execute("DELETE FROM calendar_sync_state WHERE instance IN ('teacher', 'label')");
         echo "  cleaned\n";
         break;
     default:
-        fwrite(STDERR, "usage: instances.php seed|teacher|teacher-again|label|label-again|clean\n");
+        fwrite(STDERR, "usage: instances.php seed|teacher|teacher-again|label|label-again|linked|linked-again|watched|linked-gone|clean\n");
         exit(2);
 }
 exit($ok ? 0 : 1);

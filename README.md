@@ -21,11 +21,12 @@ binding's token grant); the adapter only names the account a call acts as.
 | `versions` | an event's version is its etag: a write against an older one is a conflict, never an overwrite |
 | `changes` | the first call lists the live events from a day on, its cursor is Google's sync token; a later call lists what changed since (a deleted event cancelled); an expired token (410) is `cursor_expired`, and the host lists again |
 | `series` | a recurring series as one event: its `RRULE` and its removed occurrences (`EXDATE`); every listing gives the occurrences, each naming its series and original start. A series with an `RDATE` or an `EXRULE` cannot be carried by the port and is a permanent failure. School OS writes single events only |
+| `bound` | (`core.calendar` 1.1) an event School OS bound to one of its records, by its id, its own or not: read as stored (a deleted occurrence too, naming its series and original start, from its id when Google keeps no more of it), written in the named fields and School OS's `sos_p_*` properties only (`PATCH`, `If-Match`; the rest of the event stays, a cancelled one is confirmed again; `sendUpdates=all` only with guests written and asked for), deleted without a notice (an event already gone is no fault), and a series' `instances` with the deleted ones |
 
 **Ownership.** An event School OS manages carries private extended properties: `sos_owner` (its owner), `sos_key` (its
 key), and `sos_p_<name>` for the owner's own properties. Its id is derived from the owner and the key
 (`dg` + SHA-1, a valid Google event id; with `legacy_marker`, from the key alone, as the former writer did), so a lost
-answer never creates a second event: the retried insert finds the first one (409). Every other event is foreign: it is listed for the host to read, and never written or deleted.
+answer never creates a second event: the retried insert finds the first one (409). Every other event is foreign: it is listed for the host to read (with School OS's `sos_p_*` properties, if it has any), and written or deleted only as a bound event, by its id.
 `id_namespace` mixes the installation into the new ids where two installations write one calendar.
 
 **Writes.** An update or a delete reads the event first, checks that it is the owner's (and the version the host
@@ -51,7 +52,7 @@ The module's settings (`modules.google_workspace` in the installation's `config.
 |---|---|
 | `api_url` | the Calendar API's base address (default `https://www.googleapis.com/calendar/v3/`) |
 | `shared_account` | the account it acts as on shared calendars (the token grant must allow it); empty: the service account itself |
-| `writable` | the calendars it may write: a shared calendar's id, a person's address, or `@<domain>` for every person of a domain; empty: it only reads |
+| `writable` | the calendars it may write: a shared calendar's id, a person's address, `@<domain>` for every person of a domain, or `*` for every calendar the token grant's accounts may write; empty: it only reads |
 | `zone` | the time zone of a read timed event that names none (default `UTC`) |
 | `id_namespace` | mixed into the ids of new events; empty: the former writer's ids |
 | `legacy_marker` | the private property a former writer marked its events with (see „Taking over”) |
@@ -117,7 +118,7 @@ Compare what School OS would manage with the calendar, then name the calendar in
 **Taking over from a former writer.** Where the institution's former built-in writer kept the calendar, set
 `legacy_marker` to its marker and leave `id_namespace` empty. An event at a key's id that carries the marker with the
 owner's name, and no `sos_owner`, is the same event: the first round takes it over in one write (no second event, no
-invitation). With the marker set, every id is the former writer's, derived from the key alone, whatever the key begins
+invitation; the guests added in the calendar stay, with their answers). With the marker set, every id is the former writer's, derived from the key alone, whatever the key begins
 with (a key need not name its owner). New events carry the marker too, at the ids the former writer derives. Let the former writer run its last
 round right before the binding is switched on: an event of a booking it already gave up stays foreign, and is left
 alone.
@@ -253,6 +254,7 @@ restore the host only reads and compares; it never suspends, deletes or grants a
 
 | adapter-google-workspace | core.calendar | core.directory | module API | School OS host |
 |---|---|---|---|---|
+| 0.3 | 1.1 (`bound`) | 1.0 | ^2.3 | with the bound events of `core.calendar` 1.1 (module API 2.3) |
 | 0.2 | 1.0 | 1.0 | ^2.2 | with the token grant, the bound instance and the directory gate: the host of `.github/host-artifact` or later |
 | 0.1 | 1.0 | 1.0 | ^2.2 | the same |
 
@@ -287,7 +289,8 @@ fields only; a booking leaving the desk deleted; the calendar's changes after a 
 host's adapters (`host-trial/changes.php`: no host job reads them yet); the teacher's and a booking label's calendar
 through the same installed adapter under their own binding instances (`host-trial/instances.php`: the former writer's
 events taken over at their ids, also for keys that do not begin with the owner, a guest invited once, a person's event
-left alone, a quiet second round); read only (`writable: []`: refused, nothing
+left alone, a quiet second round; then a booking bound to an event made in the calendar by hand: its fields and guest
+written in place, what was added there kept, a quiet round, and the event deleted when the booking is cancelled); read only (`writable: []`: refused, nothing
 written); an account the grant does not allow (no request at all); the binding switched off (the calendar back to the
 former writer).
 

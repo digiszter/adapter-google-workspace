@@ -144,6 +144,27 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
     }
 
+    public function testTakingOverAFormerWritersEventKeepsTheGuestsAddedInTheCalendar(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $legacyId = 'dg'.sha1('porta|7');
+        $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Old title', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
+            'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'attendees' => [['email' => 'added@example.org', 'responseStatus' => 'accepted'],
+                ['email' => 'host-guest@example.org', 'responseStatus' => 'needsAction']],
+            'extendedProperties' => ['private' => ['legacy' => 'porta']]]);
+        $provider = $this->provider(['legacy_marker' => 'legacy']);
+        $taken = $provider->create($calendar, $this->event('porta|7', changes: ['attendees' => [new Attendee('host-guest@example.org'),
+            new Attendee('new-guest@example.org')]]), false);
+        $this->assertSame([['added@example.org', Attendee::ACCEPTED], ['host-guest@example.org', Attendee::NEEDS_ACTION], ['new-guest@example.org', null]],
+            array_map(static fn (Attendee $a): array => [$a->email, $a->response], $taken->attendees), 'the guest added in the calendar stays, with its answer');
+        $this->assertStringContainsString('sendUpdates=none', $this->google->calls[count($this->google->calls) - 1]['url'], 'a takeover invites no one');
+
+        // the host's own event (a cancelled one revived) is written as the host wants it
+        $this->google->put(self::SHARED, ['attendees' => [['email' => 'added@example.org']], 'status' => 'cancelled'] + $this->stored($legacyId));
+        $revived = $provider->create($calendar, $this->event('porta|7'), false);
+        $this->assertSame([], $revived->attendees);
+    }
+
     public function testWithAFormerWritersMarkerAKeyNotBeginningWithItsOwnerKeepsTheFormerWritersId(): void
     {
         $calendar = CalendarRef::shared(self::SHARED);
@@ -254,6 +275,10 @@ final class GoogleCalendarProviderTest extends TestCase
             $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason);
         }
         $this->assertSame([], $this->google->calls);
+        // `*`: every calendar, the shared ones and the persons' (the token grant still names the accounts)
+        $every = $this->provider(['writable' => ['*']]);
+        $this->assertSame('Sample meeting', $every->create(CalendarRef::shared('other@group.calendar.example.test'), $this->event('porta|1'), false)->title);
+        $this->assertSame('Sample meeting', $every->create(CalendarRef::personal('someone@elsewhere.example.test'), $this->event('porta|2'), false)->title);
     }
 
     public function testVersionsMovedEventsAndDeletes(): void
@@ -445,6 +470,116 @@ final class GoogleCalendarProviderTest extends TestCase
         } catch (OutboundFailure $e) {
             $this->assertSame(Outcome::PERMANENT, $e->outcome->kind);
         }
+    }
+
+    public function testBoundEventsAreReadWrittenAndDeletedOnlyByTheirIds(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $at = static fn (string $local): array => ['dateTime' => $local, 'timeZone' => self::ZONE];
+        $this->google->put(self::SHARED, ['id' => 'linked1', 'summary' => 'Made by hand', 'location' => 'Hall', 'description' => 'Their notes',
+            'start' => $at('2026-12-07T10:00:00'), 'end' => $at('2026-12-07T11:00:00'), 'attendees' => [['email' => 'hand@example.org']],
+            'extendedProperties' => ['private' => ['their' => 'kept']]]);
+
+        $read = $provider->bound($calendar, 'linked1');
+        $this->assertNotNull($read);
+        $this->assertSame(['linked1', null, null, 'Made by hand', CalendarEvent::CONFIRMED], [$read->id, $read->owner, $read->key, $read->title, $read->status]);
+        $begin = EventTime::at('2026-12-07T12:00', self::ZONE);
+        $written = $provider->writeBound($calendar, $read->with(['title' => '101 – Sample', 'location' => '101', 'start' => $begin,
+            'end' => EventTime::at('2026-12-07T13:00', self::ZONE), 'description' => 'not named']), [CalendarEvent::TITLE, CalendarEvent::LOCATION, CalendarEvent::TIME], false);
+        $this->assertSame(['PATCH /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events/linked1'], $this->google->writes());
+        $call = $this->google->calls[count($this->google->calls) - 1];
+        $this->assertSame(['summary', 'location', 'start', 'end'], array_keys($call['body'] ?? []), 'only the named fields');
+        $this->assertStringContainsString('sendUpdates=none', $call['url']);
+        $this->assertSame($read->version, $call['headers']['If-Match'] ?? null, 'conditional on the etag read');
+        $stored = $this->stored('linked1');
+        $this->assertSame(['101 – Sample', '101', 'Their notes', ['their' => 'kept']], [$stored['summary'], $stored['location'], $stored['description'],
+            EventMapping::private($stored)]);
+        $this->assertSame([null, null, '101 – Sample'], [$written->owner, $written->key, $written->title], 'it stays the calendar\'s');
+
+        // the host's guests and its properties: the invitation only with the guests written and notify; the hand guest stays
+        $guests = $provider->writeBound($calendar, $written->with(['attendees' => [new Attendee('hand@example.org'), new Attendee('guest@example.org')],
+            'properties' => ['guests' => 'guest@example.org']]), [CalendarEvent::ATTENDEES], true);
+        $this->assertSame(['guests' => 'guest@example.org'], $guests->properties);
+        $this->assertSame(['hand@example.org', 'guest@example.org'], $this->google->invited, 'the guest list written with sendUpdates=all');
+        $this->assertSame(['sos_p_guests' => 'guest@example.org', 'their' => 'kept'], EventMapping::private($this->stored('linked1')), 'the other properties stay');
+        $listed = $provider->events($calendar, new DateTimeImmutable('2026-12-07T00:00:00Z'), new DateTimeImmutable('2026-12-08T00:00:00Z'));
+        $this->assertSame([['guests' => 'guest@example.org']], array_map(static fn (CalendarEvent $e): array => $e->properties, $listed),
+            'the listing gives the host\'s properties of an event it does not own too');
+        try {
+            $provider->writeBound($calendar, $guests->with(['version' => '"stale"']), [CalendarEvent::TITLE], false);
+            $this->fail('stale');
+        } catch (CalendarRefusal $e) {
+            $this->assertSame(CalendarRefusal::CONFLICT, $e->reason);
+        }
+
+        // deleted without notifying anyone, twice is no fault; read back cancelled, and written to life again
+        $count = count($this->google->writes());
+        $provider->deleteBound($calendar, $guests);
+        $provider->deleteBound($calendar, $guests);
+        $this->assertStringContainsString('sendUpdates=none', $this->google->calls[count($this->google->calls) - 1]['url']);
+        $cancelled = $provider->bound($calendar, 'linked1');
+        $this->assertNotNull($cancelled);
+        $this->assertSame(CalendarEvent::CANCELLED, $cancelled->status);
+        $back = $provider->writeBound($calendar, $cancelled->with(['title' => '101 – Back']), [CalendarEvent::TITLE], false);
+        $this->assertSame([CalendarEvent::CONFIRMED, '101 – Back'], [$back->status, $this->stored('linked1')['summary']]);
+        $this->assertCount($count + 3, $this->google->writes());
+
+        // moved to another calendar: read as moved, its write and its delete gone
+        $this->google->move(self::SHARED, 'other@group.calendar.example.test', 'linked1');
+        $this->assertSame(CalendarEvent::MOVED, $provider->bound($calendar, 'linked1')?->status);
+        foreach (['write' => fn () => $provider->writeBound($calendar, $back, [CalendarEvent::TITLE], false), 'delete' => fn () => $provider->deleteBound($calendar, $back)] as $case => $call) {
+            try {
+                $call();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::GONE, $e->reason, $case);
+            }
+        }
+
+        // outside the writable calendars: refused before any request
+        $count = count($this->google->calls);
+        $outside = CalendarRef::shared('other@group.calendar.example.test');
+        foreach (['write' => fn () => $provider->writeBound($outside, $back, [CalendarEvent::TITLE], false), 'delete' => fn () => $provider->deleteBound($outside, $back)] as $case => $call) {
+            try {
+                $call();
+                $this->fail($case);
+            } catch (CalendarRefusal $e) {
+                $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason, $case);
+            }
+        }
+        $this->assertCount($count, $this->google->calls, 'not a single call');
+        $this->assertNull($provider->bound($calendar, 'nothere'));
+    }
+
+    public function testABoundOccurrenceNamesItsSeriesAndASeriesGivesItsStoredOccurrences(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $at = static fn (string $local): array => ['dateTime' => $local, 'timeZone' => self::ZONE];
+        $this->google->put(self::SHARED, ['id' => 'count1', 'summary' => 'Three times', 'start' => $at('2027-01-05T08:00:00'), 'end' => $at('2027-01-05T09:00:00'),
+            'recurrence' => ['RRULE:FREQ=WEEKLY;COUNT=3']]);
+        foreach (['20270105T070000Z' => '2027-01-05', '20270112T070000Z' => '2027-01-12', '20270119T070000Z' => '2027-01-19'] as $suffix => $day) {
+            $this->google->put(self::SHARED, ['id' => 'count1_'.$suffix, 'summary' => 'Three times', 'start' => $at($day.'T08:00:00'), 'end' => $at($day.'T09:00:00'),
+                'recurringEventId' => 'count1', 'originalStartTime' => $at($day.'T08:00:00')]);
+        }
+        // one occurrence deleted in the calendar: Google keeps its id, its series and its original start, nothing else
+        $this->google->events[self::SHARED]['count1_20270112T070000Z'] = ['id' => 'count1_20270112T070000Z', 'status' => 'cancelled', 'etag' => '"x"',
+            'recurringEventId' => 'count1', 'originalStartTime' => $at('2027-01-12T08:00:00')];
+
+        $this->assertSame(['count1_20270105T070000Z' => CalendarEvent::CONFIRMED, 'count1_20270112T070000Z' => CalendarEvent::CANCELLED,
+            'count1_20270119T070000Z' => CalendarEvent::CONFIRMED], array_column(array_map(static fn (CalendarEvent $e): array => [$e->id, $e->status],
+            $provider->occurrences($calendar, 'count1')), 1, 0), 'every stored occurrence, the deleted one too');
+        $this->assertSame([], $provider->occurrences($calendar, 'nothere'));
+
+        $deleted = $provider->bound($calendar, 'count1_20270112T070000Z');
+        $this->assertSame([CalendarEvent::CANCELLED, 'count1'], [$deleted?->status, $deleted?->series], 'a deleted occurrence is cancelled, not moved');
+        // an occurrence the series keeps no more (its rule cut): cancelled, its series and original start from its id
+        $cut = $provider->bound($calendar, 'count1_20270126T070000Z');
+        $this->assertNotNull($cut);
+        $this->assertSame([CalendarEvent::CANCELLED, 'count1', '2027-01-26T08:00:00'], [$cut->status, $cut->series, $cut->originalStart?->local]);
+        $day = $provider->bound($calendar, 'daily1_20270126');
+        $this->assertSame(['daily1', '2027-01-26'], [$day?->series, $day?->originalStart?->date]);
     }
 
     public function testAListingIsReadPageByPage(): void

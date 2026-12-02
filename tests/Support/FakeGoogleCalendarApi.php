@@ -23,7 +23,8 @@ use SchoolOsAdapter\GoogleWorkspace\Json;
  * title, organizer and properties stays, its insert there is 409, its patch and delete 403. A listing's last page gives
  * a sync token; a listing with it gives the events changed since, deleted ones too (with a time window or a filter it is
  * a 400; after {@see expireSyncTokens()} a 410). A series is what a test puts: its master (with `recurrence`) and its
- * occurrences (with `recurringEventId`); `singleEvents=true` lists the occurrences, never the master. Every call is
+ * occurrences (with `recurringEventId`); `singleEvents=true` lists the occurrences, never the master, and a series'
+ * `instances` are its occurrences (the deleted ones only with `showDeleted=true`; an unknown series 404). Every call is
  * kept; the next answers can be faults ({@see $faults}: a status with a body, or an outcome thrown as the host would).
  */
 final class FakeGoogleCalendarApi implements OutboundHttp
@@ -121,13 +122,22 @@ final class FakeGoogleCalendarApi implements OutboundHttp
                 $query[$name][] = $value;
             }
         }
-        if (preg_match('~^calendars/([^/]+)/events(?:/([^/]+))?$~', $path, $m) !== 1) {
+        if (preg_match('~^calendars/([^/]+)/events(?:/([^/]+))?(/instances)?$~', $path, $m) !== 1) {
             return self::error(404, 'notFound');
         }
         $calendar = rawurldecode($m[1]);
         $id = isset($m[2]) ? rawurldecode($m[2]) : null;
         $this->events[$calendar] ??= [];
         $events = &$this->events[$calendar];
+        if (($m[3] ?? '') !== '') {
+            if ($method !== 'GET' || $id === null || !isset($events[$id]['recurrence'])) {
+                return self::error(404, 'notFound');
+            }
+            $deleted = ($query['showDeleted'][0] ?? '') === 'true';
+            $items = array_values(array_filter($events, static fn (array $e): bool => ($e['recurringEventId'] ?? null) === $id
+                && ($deleted || ($e['status'] ?? '') !== 'cancelled')));
+            return [200, ['kind' => 'calendar#events', 'items' => $items], []];
+        }
         $match = $headers['If-Match'] ?? null;
         if ($method === 'GET' && $id === null) {
             return $this->listing($calendar, $events, $query);
