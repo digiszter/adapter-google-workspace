@@ -1,1 +1,4 @@
-68003b614a322688732a4387015a4def7872bdd91c985f2e9360c7eff607ee4e  school-os-host-2a51bc2512e0e83d597bd5b8d60291f93bdccf22.tar.gz
+# The School OS host of the host trial (.github/workflows/host-trial.yml): moved on purpose, bin/fetch-host.sh pin
+# prints the newest host artifact and its host.json (tested_by: the full CI run of the host that tested it, or none).
+# host: 8744034d8aab UNTESTED (no full CI run of the host tested it: for development only), module API 2.3.1
+50e944815d21ea5f4daa7f6dca703223bf476224ba64edceafec6b52abfe121a  school-os-host-8744034d8aab4f227eb3224b3dbf301d1d3f2bac.tar.gz
