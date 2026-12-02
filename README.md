@@ -95,7 +95,15 @@ Google, replace the secret file, remove the old key.
 
 ## Install, upgrade, roll back
 
-**Install.** Add the package to the installation's Composer files and run `php bin/modules.php check`. Set the module
+**Install.** Add the package to the installation's Composer files (its releases are tags of this repository) and run
+`php bin/modules.php check`:
+
+```sh
+composer config repositories.adapter-google-workspace vcs https://github.com/digiszter/adapter-google-workspace
+composer require digiszter/adapter-google-workspace:^0.1
+```
+
+Set the module
 and the binding above with `writable: []` first: the sync only reads, and every write is refused before a request.
 Compare what School OS would manage with the calendar, then name the calendar in `writable`.
 
@@ -117,33 +125,41 @@ and are harmless. Nothing is deleted and nothing is renamed by the switch.
 
 | adapter-google-workspace | core.calendar | module API | School OS host |
 |---|---|---|---|
-| 0.1 | 1.0 | 2.1 | with the token grant: the commit in `.github/host-commit` or later |
+| 0.1 | 1.0 | ^2.2 | with the token grant and the bound instance: the host of `.github/host-artifact` or later |
 
-Until the module API's 2.1.0 is published, `candidates/` holds its release export, pinned: `school-os/module-api` and
-`school-os/module-testkit` 2.1.0 (their checksums: `candidates/SHA256SUMS`, and the zips' SHA-1 in `composer.json`).
+The module API (`school-os/module-api`) and its test kit (`school-os/module-testkit`, a development dependency only) are
+their released versions, from their own repositories; `composer.lock` names the ones the CI tests. A new release of
+them changes nothing here: they are raised by hand, when the package needs a newer contract.
 
 ## Development
 
-`./ci.sh` runs the whole check: the candidates' checksums, the Composer install, PHPUnit, PHPStan at its strictest and
-the module boundary. The tests run against a sample Google Calendar API in memory
+`./ci.sh` runs the whole check, without a School OS host: the Composer install from the lock, PHPUnit, PHPStan at its
+strictest and the module boundary. The tests run against a sample Google Calendar API in memory
 (`tests/Support/FakeGoogleCalendarApi.php`: etags, 409 on a taken id, cancelled copies, pages, `If-Match`, moved events);
 no Google account is needed. `tests/RepositoryContentTest.php` keeps the repository generic.
 
 The host trial checks what the unit tests cannot: the package installed by Composer into a real School OS host, the
 host's calendar sync (its porter calendar, the `naptarszinkron` job) through the binding, with the host's outbound
-port, its endpoint allowlist, the certificate pin, the token grant and a fresh sample key. The host is pinned to one
-commit (`.github/host-commit`) so a change of the host never turns this repository's CI red unnoticed; move the pin on
-purpose, together with the compatibility table. The sample API (`host-trial/mock-server.php`, the same fake over TLS
+port, its endpoint allowlist, the certificate pin, the token grant and a fresh sample key. The host is a host artifact,
+the tree of one School OS commit, pinned by its archive's sha256 (`.github/host-artifact`, one line
+`<sha256>  school-os-host-<commit>.tar.gz`): `bin/fetch-host.sh get` downloads it from the host repository's Actions
+artifacts and checks it against the pin before anything in it is unpacked or run, so a change of the host never turns
+this repository red unnoticed. Move the pin on purpose (`bin/fetch-host.sh pin` prints the newest one's line; read its
+`host.json`), together with the compatibility table, before the artifact expires (90 days). The sample API (`host-trial/mock-server.php`, the same fake over TLS
 with a self-signed certificate, and a token endpoint that verifies the signed grant) listens on a private address, as
 School OS never calls a loopback one. The steps: install and `bin/modules.php check`; the first round (a former
 writer's event taken over in one write, a new one created at the former writer's id with its marker, a person's event
 and a former orphan left alone, one token for the run); a quiet second round; a change by hand restored in the host's
 fields only; a booking leaving the desk deleted; read only (`writable: []`: refused, nothing written); an account the
-grant does not allow (no request at all); the binding switched off (the calendar back to the former writer). CI runs it
-in the `host` job when the repository variable `SCHOOL_OS_HOST_REPOSITORY` is set (and, for a private host, the
-read-only secret `SCHOOL_OS_READ_TOKEN`); by hand, on a disposable host checkout with its dependencies and database:
+grant does not allow (no request at all); the binding switched off (the calendar back to the former writer).
+
+CI runs it in its own workflow, `.github/workflows/host-trial.yml`, apart from the check and not a required one. It
+reads the host's artifacts with a short-lived token of a read-only GitHub App (variable `SOS_READ_APP_ID`, secret
+`SOS_READ_APP_PRIVATE_KEY`; `Actions: Read-only` on the host repository); without them the job is skipped. By hand, with
+a token that may read those artifacts, a database for the host and its dependencies installed:
 
 ```sh
+SCHOOL_OS_HOST_REPOSITORY=<owner/name> GH_TOKEN=<token> bin/fetch-host.sh get .github/host-artifact <empty directory>
 php host-trial/mock-server.php . <host directory> /tmp/mock <private address> 8443 &   # not a loopback address
 MOCK_ADDRESS=<private address>:8443 MOCK_SHARED=/tmp/mock bin/host-integration.sh <host directory>
 ```
@@ -152,7 +168,10 @@ MOCK_ADDRESS=<private address>:8443 MOCK_SHARED=/tmp/mock bin/host-integration.s
 
 A merged pull request that bumps `version` in `composer.json` and dates its `CHANGELOG.md` entry
 (`## X.Y.Z (YYYY-MM-DD)`; an `(unreleased)` entry is not released) is released by
-`.github/workflows/release.yml`: tag `vX.Y.Z` and a GitHub Release with the package and its `SHA256SUMS`.
+`.github/workflows/release.yml`, in the same run and with the workflow's own token: the check once more, the tag
+`vX.Y.Z` and a GitHub Release with the package (`git archive` of that commit) and its `SHA256SUMS`. A version is
+released once: a run whose version has a release already, or whose entry is not dated, does nothing, and the tags
+`v*` can be neither moved nor deleted. A failed run is simply run again.
 
 ## License
 

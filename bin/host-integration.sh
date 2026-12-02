@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The host trial: this package installed by Composer into a School OS host (a disposable checkout of the commit in
-# .github/host-commit, its dependencies installed, its database reachable), the host's porter calendar sync against the
+# The host trial: this package installed by Composer into a School OS host (a disposable copy of the host artifact of
+# .github/host-artifact, its dependencies installed, its database reachable), the host's porter calendar sync against the
 # sample Google Calendar API and its token endpoint (host-trial/mock-server.php) over TLS with the binding's pin, its
 # token grant and a fresh sample service-account key.
 #   MOCK_ADDRESS=10.200.0.1:8443 MOCK_SHARED=<the sample API's directory> bin/host-integration.sh <host directory>

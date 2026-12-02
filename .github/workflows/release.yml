@@ -51,6 +51,8 @@ jobs:
           tools: composer:v2
       - if: steps.plan.outputs.go == 'yes'
         run: ./ci.sh
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
       - if: steps.plan.outputs.go == 'yes'
         name: tag and release
         env:

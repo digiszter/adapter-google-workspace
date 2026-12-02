@@ -12,71 +12,22 @@
     ],
     "require": {
         "php": ">=8.3",
-        "school-os/module-api": "^2.1"
+        "school-os/module-api": "^2.2"
     },
     "require-dev": {
         "guzzlehttp/psr7": "^2.7",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.0",
-        "school-os/module-testkit": "^2.1"
+        "school-os/module-testkit": "^2.2"
     },
     "repositories": [
         {
-            "type": "package",
-            "package": {
-                "name": "school-os/module-api",
-                "version": "2.1.0",
-                "type": "library",
-                "license": "proprietary",
-                "dist": {
-                    "url": "candidates/module-api-2.1.0.zip",
-                    "type": "zip",
-                    "shasum": "70a0bdf9765c8d430f2737c932004cf7f9ee65d8"
-                },
-                "require": {
-                    "php": ">=8.3",
-                    "psr/clock": "^1.0",
-                    "psr/http-message": "^1.1 || ^2.0",
-                    "psr/http-server-handler": "^1.0",
-                    "psr/log": "^2.0 || ^3.0"
-                },
-                "autoload": {
-                    "psr-4": {
-                        "SchoolOs\\ModuleApi\\": "src/"
-                    }
-                }
-            }
+            "type": "vcs",
+            "url": "https://github.com/digiszter/module-api"
         },
         {
-            "type": "package",
-            "package": {
-                "name": "school-os/module-testkit",
-                "version": "2.1.0",
-                "type": "library",
-                "license": "proprietary",
-                "dist": {
-                    "url": "candidates/module-testkit-2.1.0.zip",
-                    "type": "zip",
-                    "shasum": "51f23e35746458d7709eb0b47330f88567983fff"
-                },
-                "require": {
-                    "php": ">=8.3",
-                    "guzzlehttp/psr7": "^2.7",
-                    "nikic/php-parser": "^5.0",
-                    "psr/clock": "^1.0",
-                    "psr/http-message": "^1.1 || ^2.0",
-                    "psr/log": "^2.0 || ^3.0",
-                    "school-os/module-api": "^2.1"
-                },
-                "autoload": {
-                    "psr-4": {
-                        "SchoolOs\\ModuleTestkit\\": "src/"
-                    }
-                },
-                "bin": [
-                    "bin/module-boundary"
-                ]
-            }
+            "type": "vcs",
+            "url": "https://github.com/digiszter/module-testkit"
         }
     ],
     "autoload": {
