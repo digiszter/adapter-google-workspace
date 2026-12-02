@@ -285,7 +285,8 @@ former writer).
 
 CI runs it in its own workflow, `.github/workflows/host-trial.yml`, apart from the check and not a required one. It
 reads the host's artifacts with a short-lived token of a read-only GitHub App (variable `SOS_READ_APP_ID`, secret
-`SOS_READ_APP_PRIVATE_KEY`; `Actions: Read-only` on the host repository); without them the job is skipped. By hand, with
+`SOS_READ_APP_PRIVATE_KEY`; `Actions: Read-only` on the host repository); without them the job is skipped, and so is
+the trial while the pinned artifact is not there (expired or never made). It gates neither a merge nor a release. By hand, with
 a token that may read those artifacts, a database for the host and its dependencies installed:
 
 ```sh
