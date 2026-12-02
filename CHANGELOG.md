@@ -6,7 +6,9 @@
   its owner's or not. A write patches only the named fields and the host's `sos_p_*` properties given, conditional on
   the etag; the event's owner, key, other fields and other properties stay, and a cancelled one is confirmed again. A
   delete never notifies anyone, and an event already gone is no fault. An occurrence names its series and original
-  start, from its id when Google keeps no more of it (a series cut), and is cancelled, never moved. A series'
+  start, from its id when Google keeps no more of it (a series cut; an id of the shape `<series>_<YYYYMMDD>` or
+  `<series>_<YYYYMMDD>T<HHMMSS>Z` is read as an occurrence, Google's own event ids have no underscore), and is
+  cancelled, never moved. A series'
   occurrences are its `instances`, the deleted ones too. A write outside `writable` is refused before any request, a
   moved event is `gone`.
 - A foreign event's listing gives the host's `sos_p_*` properties too (before, only an event the host manages had them),
