@@ -1,0 +1,106 @@
+# The package's host trial (bin/host-integration.sh) in the School OS host pinned by .github/host-artifact, against the
+# sample Google Calendar API and its token endpoint over TLS on a private address. The host is a host artifact,
+# downloaded from the host repository's Actions artifacts and checked against the pin before anything in it is unpacked
+# or run (bin/fetch-host.sh); no checkout of the host repository. Apart from the package's own CI (ci.yml: its tests,
+# PHPStan and the module boundary, on the released module API and test kit), and not a required check: a newer host
+# never turns it red, the pin is moved on purpose (bin/fetch-host.sh pin). A host artifact is kept for 90 days (one made
+# for a host's pull request for a day): move the pin before.
+#
+# The artifacts are read with a short-lived token of the read-only GitHub App installed on the host repository (it needs
+# `Actions: Read-only` there; variable SOS_READ_APP_ID, secret SOS_READ_APP_PRIVATE_KEY); without them (a fork's pull
+# request, before the setup) the job is skipped, it does not fail.
+name: Host trial
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    if: vars.SOS_READ_APP_ID != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DIGISZTER_ETC: ${{ github.workspace }}/.host-etc
+      DIGISZTER_DISPOSABLE_DB: '1'
+      # the host repository (owner/name): the App token is asked for it alone
+      SCHOOL_OS_HOST_REPOSITORY: sitya/digiszter
+      # the pinned archive's artifact, when it is not the tested host's own `school-os-host-<commit>` (empty)
+      HOST_ARTIFACT: school-os-host-pr-2a51bc2512e0e83d597bd5b8d60291f93bdccf22
+      MOCK_ADDRESS: 10.200.0.1:8443
+      MOCK_SHARED: ${{ github.workspace }}/.host-mock
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: package
+          persist-credentials: false
+      - id: host
+        run: |
+          [[ "$SCHOOL_OS_HOST_REPOSITORY" =~ ^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$ ]] || { echo 'SCHOOL_OS_HOST_REPOSITORY: owner/name'; exit 1; }
+          { echo "owner=${BASH_REMATCH[1]}"; echo "name=${BASH_REMATCH[2]}"; } >> "$GITHUB_OUTPUT"
+      - uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        id: token
+        with:
+          app-id: ${{ vars.SOS_READ_APP_ID }}
+          private-key: ${{ secrets.SOS_READ_APP_PRIVATE_KEY }}
+          owner: ${{ steps.host.outputs.owner }}
+          repositories: ${{ steps.host.outputs.name }}
+          permission-actions: read
+      - name: The pinned host
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: package/bin/fetch-host.sh get package/.github/host-artifact host ${HOST_ARTIFACT:+--artifact "$HOST_ARTIFACT"}
+      # the host's sample settings, pointed at the runner's database
+      - name: The host's settings
+        working-directory: host
+        run: |
+          mkdir -p "$DIGISZTER_ETC/naplok" "$DIGISZTER_ETC/mentes" "$DIGISZTER_ETC/secrets"
+          printf 'digiszter:\n  db_host: 127.0.0.1\n' > "$DIGISZTER_ETC/ci.yaml"
+          cp docker/secrets/* "$DIGISZTER_ETC/secrets/" && chmod 0600 "$DIGISZTER_ETC"/secrets/*
+          echo "DIGISZTER_CONFIG=$PWD/docker/config.yaml:$DIGISZTER_ETC/ci.yaml" >> "$GITHUB_ENV"
+          echo "DIGISZTER_SECRETS_DIR=$DIGISZTER_ETC/secrets" >> "$GITHUB_ENV"
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: pdo_mysql, zip, mbstring, gd
+          coverage: none
+          tools: composer:v2
+      - name: MySQL 8.0 with the host's schema, and the mail catcher
+        run: |
+          docker run -d --name db -p 3306:3306 \
+            -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=digiszter \
+            -e MYSQL_USER=digiszter -e MYSQL_PASSWORD=digiszter \
+            -v "$PWD/host/database/schema:/docker-entrypoint-initdb.d:ro" --tmpfs /var/lib/mysql \
+            mysql:8.0 \
+            --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
+          docker run -d --name mailpit -p 1025:1025 -e MP_SMTP_AUTH_ACCEPT_ANY=true -e MP_SMTP_AUTH_ALLOW_INSECURE=true axllent/mailpit:v1.21
+          echo "127.0.0.1 mailpit" | sudo tee -a /etc/hosts
+      # the public packages of the host's lock, read with the workflow's own token (only for GitHub's rate limit)
+      - name: The host's dependencies
+        working-directory: host
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: composer install --no-interaction --no-progress
+      - name: MySQL ready
+        run: |
+          for _ in $(seq 1 90); do
+            docker logs db 2>&1 | grep -q "port: 3306  MySQL Community Server" && exit 0
+            sleep 2
+          done
+          echo "MySQL did not start" && docker logs db && exit 1
+      # School OS never calls a loopback address: the sample calendar gets a private one
+      - name: The sample Google Calendar API
+        run: |
+          sudo ip addr add "${MOCK_ADDRESS%:*}/32" dev lo
+          mkdir -p "$MOCK_SHARED"
+          nohup php package/host-trial/mock-server.php package host "$MOCK_SHARED" "${MOCK_ADDRESS%:*}" "${MOCK_ADDRESS#*:}" > "$RUNNER_TEMP/mock.log" 2>&1 &
+          for _ in $(seq 50); do [ -e "$MOCK_SHARED/ready" ] && exit 0; sleep 0.2; done
+          cat "$RUNNER_TEMP/mock.log"; exit 1
+      - name: Host trial
+        env:
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+        run: package/bin/host-integration.sh host

@@ -1,8 +1,5 @@
-# The package's CI: its own check (./ci.sh), and the host trial (bin/host-integration.sh) in the School OS host of
-# .github/host-commit, against the sample Google Calendar API and its token endpoint over TLS on a private address. The
-# host job needs the repository variable SCHOOL_OS_HOST_REPOSITORY (owner/name of the host) and, for a private host, the
-# secret SCHOOL_OS_READ_TOKEN (read-only, only for the checkout and the Composer install); without the variable it is
-# skipped.
+# The package's CI: its own check (./ci.sh: the tests, PHPStan and the module boundary on the released module API and
+# test kit of the lock), without the School OS host. The host trial is apart: host-trial.yml.
 name: CI
 
 on:
@@ -26,76 +23,8 @@ jobs:
           php-version: '8.3'
           coverage: none
           tools: composer:v2
+      # the public packages are read with the workflow's own token (only for GitHub's rate limit)
       - run: ./ci.sh
-
-  host:
-    if: vars.SCHOOL_OS_HOST_REPOSITORY != ''
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    env:
-      DIGISZTER_ETC: ${{ github.workspace }}/.ci-etc
-      DIGISZTER_DISPOSABLE_DB: '1'
-      MOCK_ADDRESS: 10.200.0.1:8443
-      MOCK_SHARED: ${{ github.workspace }}/.ci-mock
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          path: module
-          persist-credentials: false
-      - id: pin
-        run: |
-          commit="$(tr -d '[:space:]' < module/.github/host-commit)"
-          [[ "$commit" =~ ^[0-9a-f]{40}$ ]] || { echo 'No host commit in .github/host-commit'; exit 1; }
-          echo "commit=$commit" >> "$GITHUB_OUTPUT"
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ vars.SCHOOL_OS_HOST_REPOSITORY }}
-          ref: ${{ steps.pin.outputs.commit }}
-          token: ${{ secrets.SCHOOL_OS_READ_TOKEN || github.token }}
-          path: host
-          persist-credentials: false
-      # the host's dev configuration, pointed at the runner's database
-      - name: The host's configuration
-        working-directory: host
-        run: |
-          mkdir -p "$DIGISZTER_ETC/naplok" "$DIGISZTER_ETC/mentes" "$DIGISZTER_ETC/secrets"
-          printf 'digiszter:\n  db_host: 127.0.0.1\n' > "$DIGISZTER_ETC/ci.yaml"
-          cp docker/secrets/* "$DIGISZTER_ETC/secrets/" && chmod 0600 "$DIGISZTER_ETC"/secrets/*
-          echo "DIGISZTER_CONFIG=$PWD/docker/config.yaml:$DIGISZTER_ETC/ci.yaml" >> "$GITHUB_ENV"
-          echo "DIGISZTER_SECRETS_DIR=$DIGISZTER_ETC/secrets" >> "$GITHUB_ENV"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
-        with:
-          php-version: '8.3'
-          extensions: pdo_mysql, zip, mbstring, gd
-          coverage: none
-          tools: composer:v2
-      - name: The host's dependencies
-        working-directory: host
         env:
-          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ secrets.SCHOOL_OS_READ_TOKEN || github.token }}"}}'
-        run: composer install --no-interaction --no-progress
-      - name: MySQL 8.0 with the host's schema, and its mail catcher
-        run: |
-          docker run -d --name mailpit -p 1025:1025 -e MP_SMTP_AUTH_ACCEPT_ANY=true -e MP_SMTP_AUTH_ALLOW_INSECURE=true axllent/mailpit:v1.21
-          echo "127.0.0.1 mailpit" | sudo tee -a /etc/hosts
-          docker run -d --name db -p 3306:3306 \
-            -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=digiszter \
-            -e MYSQL_USER=digiszter -e MYSQL_PASSWORD=digiszter \
-            -v "$PWD/host/database/schema:/docker-entrypoint-initdb.d:ro" --tmpfs /var/lib/mysql \
-            mysql:8.0 \
-            --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
-          for _ in $(seq 1 90); do
-            docker logs db 2>&1 | grep -q "port: 3306  MySQL Community Server" && exit 0
-            sleep 2
-          done
-          echo "MySQL did not start" && docker logs db && exit 1
-      # School OS never calls a loopback address: the sample calendar gets a private one
-      - name: The sample Google Calendar API
-        run: |
-          sudo ip addr add "${MOCK_ADDRESS%:*}/32" dev lo
-          mkdir -p "$MOCK_SHARED"
-          nohup php module/host-trial/mock-server.php module host "$MOCK_SHARED" "${MOCK_ADDRESS%:*}" "${MOCK_ADDRESS#*:}" > "$RUNNER_TEMP/mock.log" 2>&1 &
-          for _ in $(seq 50); do [ -e "$MOCK_SHARED/ready" ] && exit 0; sleep 0.2; done
-          cat "$RUNNER_TEMP/mock.log"; exit 1
-      - name: Host trial
-        run: module/bin/host-integration.sh host
+          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+

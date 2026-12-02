@@ -17,7 +17,7 @@
   "rebaseWhen": "conflicted",
   "packageRules": [
     {
-      "description": "The module API and its test kit are pinned candidates with checksums (candidates/): raised by hand only. The PHP floor too.",
+      "description": "The module API and its test kit (their released versions in the lock): raised by hand only, when the package needs a newer contract; a new release alone never raises them. The PHP floor too.",
       "matchManagers": [
         "composer"
       ],

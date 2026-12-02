@@ -1,11 +1,10 @@
 #!/bin/sh
-# The repository's whole check, the same locally and in CI: the pinned candidates of the module API, the Composer
-# install, the tests, PHPStan at its strictest and the module boundary (only the module API, Psr\, PHP and its own
+# The repository's whole check, the same locally and in CI: the Composer install (the released module API and test kit,
+# from the lock), the tests, PHPStan at its strictest and the module boundary (only the module API, Psr\, PHP and its own
 # classes). Usage: ./ci.sh
 set -eu
 cd "$(dirname "$0")"
-(cd candidates && sha256sum -c --quiet SHA256SUMS)
-composer validate --no-check-publish --no-check-lock
+composer validate --no-check-publish
 composer install --no-interaction --no-progress
 vendor/bin/phpunit
 vendor/bin/phpstan analyse --no-progress -c phpstan.neon.dist
