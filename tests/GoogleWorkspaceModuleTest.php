@@ -28,7 +28,7 @@ final class GoogleWorkspaceModuleTest extends TestCase
         $this->assertSame(['google_workspace.calendar', CalendarProvider::FUNCTION, CalendarProvider::VERSION, GoogleCalendarProvider::class],
             [$calendar->provider, $calendar->function, $calendar->version, $calendar->adapter]);
         $this->assertSame([CalendarProvider::PERSONAL, CalendarProvider::ATTENDEES, CalendarProvider::NOTIFY, CalendarProvider::VERSIONS,
-            CalendarProvider::CHANGES, CalendarProvider::SERIES], $calendar->capabilities);
+            CalendarProvider::CHANGES, CalendarProvider::SERIES, CalendarProvider::BOUND], $calendar->capabilities);
         $this->assertSame(['google_workspace.directory', DirectoryProvider::FUNCTION, DirectoryProvider::VERSION, GoogleDirectoryProvider::class],
             [$directory->provider, $directory->function, $directory->version, $directory->adapter]);
         $this->assertSame(DirectoryProvider::CAPABILITIES, $directory->capabilities);

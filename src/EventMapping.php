@@ -105,7 +105,7 @@ final class EventMapping
         $private = self::private($stored);
         $properties = [];
         foreach ($private as $name => $value) {
-            if ($ownership !== null && str_starts_with($name, self::PROPERTY) && preg_match(CalendarEvent::NAME, substr($name, strlen(self::PROPERTY))) === 1
+            if (str_starts_with($name, self::PROPERTY) && preg_match(CalendarEvent::NAME, substr($name, strlen(self::PROPERTY))) === 1
                 && strlen($value) <= 1024 && count($properties) < 10) {
                 $properties[substr($name, strlen(self::PROPERTY))] = $value;
             }
@@ -163,6 +163,47 @@ final class EventMapping
         $placeholder = $original !== [] ? $original : ['date' => '1970-01-01'];
         $event = $this->event($stored + ['start' => $placeholder, 'end' => $placeholder], $this->ownership($stored));
         return $event?->with(['status' => CalendarEvent::CANCELLED]);
+    }
+
+    /**
+     * A bound event as stored ({@see \SchoolOs\ModuleApi\ExternalCalendar\BoundEvents}): {@see event()} with its owner
+     * and key if it has them. An occurrence of a series names the series and its original start, from its id when Google
+     * keeps no more of it (`<series>_<YYYYMMDD>` or `<series>_<YYYYMMDD>T<HHMMSS>Z`), and a cancelled one is cancelled,
+     * never moved (a series moves as a whole). Null when it has no usable time.
+     *
+     * @param array<string,mixed> $stored
+     */
+    public function bound(array $stored, string $id): ?CalendarEvent
+    {
+        $stored['id'] = $id;
+        $instance = self::instance($id);
+        if (Json::string($stored['recurringEventId'] ?? null) === '' && $instance !== null) {
+            $stored['recurringEventId'] = $instance[0];
+            $stored['originalStartTime'] = $instance[1];
+        }
+        $occurrence = Json::string($stored['recurringEventId'] ?? null) !== '';
+        if (($stored['status'] ?? null) === 'cancelled' && !isset($stored['start'], $stored['end'])) {
+            // Google keeps little more than the id of a deleted occurrence: its original start stands for its time
+            $original = Json::objectAt($stored['originalStartTime'] ?? null);
+            $stored['start'] = $stored['end'] = $original !== [] ? $original : ['date' => '1970-01-01'];
+        }
+        $event = $this->event($stored, $this->ownership($stored));
+        return $occurrence && $event?->status === CalendarEvent::MOVED ? $event->with(['status' => CalendarEvent::CANCELLED]) : $event;
+    }
+
+    /**
+     * The series and the original start an occurrence's id names (Google's `<series>_<YYYYMMDD>[T<HHMMSS>Z]`); null when
+     * the id is no occurrence's.
+     *
+     * @return ?array{string,array<string,string>}
+     */
+    public static function instance(string $id): ?array
+    {
+        if (preg_match('/^(.+)_(\d{4})(\d{2})(\d{2})(?:T(\d{2})(\d{2})(\d{2})Z)?$/', $id, $m) !== 1) {
+            return null;
+        }
+        $day = $m[2].'-'.$m[3].'-'.$m[4];
+        return [$m[1], isset($m[5], $m[6], $m[7]) ? ['dateTime' => $day.'T'.$m[5].':'.$m[6].':'.$m[7].'Z'] : ['date' => $day]];
     }
 
     /**

@@ -26,7 +26,7 @@ final class GoogleWorkspaceModule implements Module
     public const NAME = 'google_workspace';
     public const PROVIDER = self::NAME.'.calendar';
     public const CAPABILITIES = [CalendarProvider::PERSONAL, CalendarProvider::ATTENDEES, CalendarProvider::NOTIFY, CalendarProvider::VERSIONS,
-        CalendarProvider::CHANGES, CalendarProvider::SERIES];
+        CalendarProvider::CHANGES, CalendarProvider::SERIES, CalendarProvider::BOUND];
     public const DIRECTORY_PROVIDER = self::NAME.'.directory';
 
     public function manifest(): Manifest

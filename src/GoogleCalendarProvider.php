@@ -7,6 +7,7 @@ namespace SchoolOsAdapter\GoogleWorkspace;
 use DateTimeImmutable;
 use DateTimeZone;
 use Psr\Log\LoggerInterface;
+use SchoolOs\ModuleApi\ExternalCalendar\BoundEvents;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarChanges;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarProvider;
@@ -35,9 +36,13 @@ use SchoolOs\ModuleApi\Settings\Settings;
  * - changes: the first call lists the live events from `$from` on (one occurrence each, as the other listings) and its
  *   cursor is Google's sync token; a later one lists what changed since (a deleted event cancelled); an expired token
  *   (410) is `cursor_expired`;
- * - series: the series' event at its id with its rule; an id that is no series is null.
+ * - series: the series' event at its id with its rule; an id that is no series is null;
+ * - bound events ({@see BoundEvents}): an event the host names by its id, its owner's or not; a write patches only the
+ *   named fields and the host's properties given (its owner, key and other properties stay), conditional on its etag, and
+ *   brings a cancelled one back; a delete never notifies, and an event already gone is no fault; a series' occurrences
+ *   are its `instances`, the cancelled ones too.
  */
-final class GoogleCalendarProvider implements CalendarProvider
+final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
 {
     private readonly CalendarApi $api;
     private readonly EventMapping $mapping;
@@ -201,6 +206,89 @@ final class GoogleCalendarProvider implements CalendarProvider
             throw new OutboundFailure(Outcome::permanent('the series cannot be read: '.$e->getMessage()));
         }
         return $recurrence === null ? null : $event->with(['recurrence' => $recurrence]);
+    }
+
+    /** @throws CalendarRefusal|OutboundFailure */
+    public function bound(CalendarRef $calendar, string $id): ?CalendarEvent
+    {
+        $stored = $this->stored($calendar, $id);
+        if ($stored === null) {
+            // an occurrence Google keeps no more of (its series cut): cancelled, naming its series and original start
+            return EventMapping::instance($id) === null ? null : $this->mapping->bound(['status' => 'cancelled'], $id);
+        }
+        return $this->mapping->bound($stored, $id);
+    }
+
+    /** @throws CalendarRefusal|OutboundFailure */
+    public function writeBound(CalendarRef $calendar, CalendarEvent $event, array $fields, bool $notify): CalendarEvent
+    {
+        $id = $this->boundId($calendar, $event);
+        $stored = $this->stored($calendar, $id) ?? throw new CalendarRefusal(CalendarRefusal::GONE, 'the event is not in the calendar');
+        $occurrence = EventMapping::instance($id) !== null || Json::string($stored['recurringEventId'] ?? null) !== '';
+        if (!$occurrence && EventMapping::movedAway($stored)) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event was moved to another calendar');
+        }
+        $etag = Json::string($stored['etag'] ?? null);
+        if ($event->version !== null && $etag !== $event->version) {
+            throw new CalendarRefusal(CalendarRefusal::CONFLICT, 'the event changed since it was read');
+        }
+        $private = [];
+        foreach ($event->properties as $name => $value) {
+            $private[EventMapping::PROPERTY.$name] = $value;
+        }
+        $body = $this->mapping->fields($event, $fields, true) + ($private === [] ? [] : ['extendedProperties' => ['private' => $private]]);
+        $revive = ($stored['status'] ?? null) === 'cancelled';
+        if ($revive) {
+            $body['status'] = 'confirmed';
+        }
+        [$status, $data] = $this->api->call($calendar, 'PATCH', $this->api->events($calendar, $id),
+            ['sendUpdates' => in_array(CalendarEvent::ATTENDEES, $fields, true) ? self::updates($event, $notify) : 'none'], $body,
+            $etag === '' ? [] : ['If-Match' => $etag]);
+        if ($status === 200) {
+            return $this->mapping->bound($data, $id) ?? throw new OutboundFailure(Outcome::uncertain('the calendar API\'s answer to a write is no event'));
+        }
+        throw $this->refusal($status, 'update');   // a moved event was refused above, before the write
+    }
+
+    /** @throws CalendarRefusal|OutboundFailure */
+    public function deleteBound(CalendarRef $calendar, CalendarEvent $event): void
+    {
+        $id = $this->boundId($calendar, $event);
+        [$status] = $this->api->call($calendar, 'DELETE', $this->api->events($calendar, $id), ['sendUpdates' => 'none']);
+        if (in_array($status, [200, 204, 404, 410], true)) {
+            return;   // deleted, or already gone: no fault
+        }
+        if ($status === 403 && EventMapping::movedAway($this->stored($calendar, $id) ?? [])) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'the event was moved to another calendar');
+        }
+        throw $this->refusal($status, 'delete');
+    }
+
+    /** @throws CalendarRefusal|OutboundFailure */
+    public function occurrences(CalendarRef $calendar, string $seriesId): array
+    {
+        $events = [];
+        foreach ($this->api->instances($calendar, $seriesId) as $stored) {
+            $event = $this->mapping->bound($stored, Json::string($stored['id'] ?? null));
+            if ($event !== null) {
+                $events[] = $event;
+            }
+        }
+        return $events;
+    }
+
+    /**
+     * The id of a bound event to write, in a calendar it may write (refused before any request otherwise).
+     */
+    private function boundId(CalendarRef $calendar, CalendarEvent $event): string
+    {
+        if (!$this->mayWrite($calendar)) {
+            throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'the installation does not allow writing this calendar');
+        }
+        if ($event->id === null) {
+            throw new CalendarRefusal(CalendarRefusal::GONE, 'a bound event is named by its id');
+        }
+        return $event->id;
     }
 
     /**

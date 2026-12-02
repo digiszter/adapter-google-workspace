@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- `core.calendar` 1.1's `bound` capability (module API 2.3): the events the host bound to its own records by their ids,
+  its owner's or not. A write patches only the named fields and the host's `sos_p_*` properties given, conditional on
+  the etag; the event's owner, key, other fields and other properties stay, and a cancelled one is confirmed again. A
+  delete never notifies anyone, and an event already gone is no fault. An occurrence names its series and original
+  start, from its id when Google keeps no more of it (a series cut), and is cancelled, never moved. A series'
+  occurrences are its `instances`, the deleted ones too. A write outside `writable` is refused before any request, a
+  moved event is `gone`.
+- A foreign event's listing gives the host's `sos_p_*` properties too (before, only an event the host manages had them),
+  so the host sees its own guests on an event it bound.
+- The host trial binds a booking to an event made in the label's calendar by hand: the booking's fields and guest
+  written over it in place, what was added in the calendar kept, and the event deleted when the booking is cancelled
+  (`host-trial/instances.php linked`).
+- Needs the module API and test kit 2.3; the way back is 0.2.0, which does not declare `bound` (a host then refuses the
+  bindings that need it).
+
 ## 0.2.0 (2026-12-02)
 
 - With `legacy_marker` set, every event id is the former writer's, derived from the key alone, also for a key that does

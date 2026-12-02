@@ -97,6 +97,24 @@ final class CalendarApi
     }
 
     /**
+     * Every occurrence of a series as stored, the cancelled ones too; none (an unknown series): [].
+     *
+     * @return list<array<string,mixed>>
+     * @throws OutboundFailure
+     */
+    public function instances(CalendarRef $calendar, string $seriesId): array
+    {
+        [$status, $items] = $this->pages($calendar, ['showDeleted' => 'true'], $this->events($calendar, $seriesId).'/instances');
+        if ($status === 404 || $status === 410) {
+            return [];
+        }
+        if ($status !== 200) {
+            throw new OutboundFailure(Outcome::permanent("the series' occurrences could not be listed ($status)"));
+        }
+        return $items;
+    }
+
+    /**
      * A listing and the sync token after it (`nextSyncToken`, given with the last page): with `syncToken` in the query,
      * the events changed since that token, deleted ones too. An expired token is a 410 (`fullSyncRequired`): the status is
      * returned, the caller starts again without it.
@@ -122,12 +140,12 @@ final class CalendarApi
      * @return array{int,list<array<string,mixed>>,string} the status (the first one other than 200), the events, the sync token
      * @throws OutboundFailure
      */
-    private function pages(CalendarRef $calendar, array $query): array
+    private function pages(CalendarRef $calendar, array $query, ?string $path = null): array
     {
         $items = [];
         $token = null;
         for ($page = 0; $page < self::MAX_PAGES; $page++) {
-            [$status, $data] = $this->call($calendar, 'GET', $this->events($calendar),
+            [$status, $data] = $this->call($calendar, 'GET', $path ?? $this->events($calendar),
                 $query + ['maxResults' => (string) self::PAGE] + ($token === null ? [] : ['pageToken' => $token]));
             if ($status !== 200) {
                 return [$status, [], ''];
