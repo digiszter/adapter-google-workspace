@@ -1,7 +1,11 @@
 # Changelog
 
-## 0.3.0 (unreleased)
+## 0.3.0 (2026-12-02)
 
+- Taking over a former writer's event keeps the guests added in the calendar (with their answers) and adds the event's
+  guests not among them, without an invitation; before, the takeover's write replaced the guests with the event's own.
+  The host's own event (a cancelled one revived) is still written as the host wants it.
+- `writable` takes `*`: every calendar the token grant's accounts may write, the shared ones and the persons'.
 - `core.calendar` 1.1's `bound` capability (module API 2.3): the events the host bound to its own records by their ids,
   its owner's or not. A write patches only the named fields and the host's `sos_p_*` properties given, conditional on
   the etag; the event's owner, key, other fields and other properties stay, and a cancelled one is confirmed again. A
