@@ -5,7 +5,9 @@
 # or run (bin/fetch-host.sh); no checkout of the host repository. Apart from the package's own CI (ci.yml: its tests,
 # PHPStan and the module boundary, on the released module API and test kit), and not a required check: a newer host
 # never turns it red, the pin is moved on purpose (bin/fetch-host.sh pin). A host artifact is kept for 90 days (one made
-# for a host's pull request for a day): move the pin before.
+# for a host's pull request for a day): move the pin before. While the pinned artifact is not there (expired, or never
+# made), the trial is skipped with a notice, never red; an artifact that is there and does not match the pin is a
+# failure.
 #
 # The artifacts are read with a short-lived token of the read-only GitHub App installed on the host repository (it needs
 # `Actions: Read-only` there; variable SOS_READ_APP_ID, secret SOS_READ_APP_PRIVATE_KEY); without them (a fork's pull
@@ -53,12 +55,30 @@ jobs:
           owner: ${{ steps.host.outputs.owner }}
           repositories: ${{ steps.host.outputs.name }}
           permission-actions: read
+      - name: The pinned host artifact is there
+        id: pinned
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+        run: |
+          commit="$(grep -oE 'school-os-host-[0-9a-f]{40}\.tar\.gz' package/.github/host-artifact | grep -oE '[0-9a-f]{40}')"
+          name="${HOST_ARTIFACT:-school-os-host-$commit}"
+          count="$(curl -fsS -H "Authorization: Bearer $GH_TOKEN" -H 'Accept: application/vnd.github+json' \
+            "$GITHUB_API_URL/repos/$SCHOOL_OS_HOST_REPOSITORY/actions/artifacts?name=$name&per_page=100" \
+            | jq '[.artifacts[] | select(.expired | not)] | length')"
+          if [ "$count" = 0 ]; then
+            echo "::notice::The pinned host artifact $name is not there (expired or never made): the host trial is skipped. Move the pin: bin/fetch-host.sh pin"
+            echo 'there=no' >> "$GITHUB_OUTPUT"
+          else
+            echo 'there=yes' >> "$GITHUB_OUTPUT"
+          fi
       - name: The pinned host
+        if: steps.pinned.outputs.there == 'yes'
         env:
           GH_TOKEN: ${{ steps.token.outputs.token }}
         run: package/bin/fetch-host.sh get package/.github/host-artifact host ${HOST_ARTIFACT:+--artifact "$HOST_ARTIFACT"}
       # the host's sample settings, pointed at the runner's database
       - name: The host's settings
+        if: steps.pinned.outputs.there == 'yes'
         working-directory: host
         run: |
           mkdir -p "$DIGISZTER_ETC/naplok" "$DIGISZTER_ETC/mentes" "$DIGISZTER_ETC/secrets"
@@ -67,12 +87,14 @@ jobs:
           echo "DIGISZTER_CONFIG=$PWD/docker/config.yaml:$DIGISZTER_ETC/ci.yaml" >> "$GITHUB_ENV"
           echo "DIGISZTER_SECRETS_DIR=$DIGISZTER_ETC/secrets" >> "$GITHUB_ENV"
       - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        if: steps.pinned.outputs.there == 'yes'
         with:
           php-version: '8.3'
           extensions: pdo_mysql, zip, mbstring, gd
           coverage: none
           tools: composer:v2
       - name: MySQL 8.0 with the host's schema, and the mail catcher
+        if: steps.pinned.outputs.there == 'yes'
         run: |
           docker run -d --name db -p 3306:3306 \
             -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=digiszter \
@@ -84,11 +106,13 @@ jobs:
           echo "127.0.0.1 mailpit" | sudo tee -a /etc/hosts
       # the public packages of the host's lock, read with the workflow's own token (only for GitHub's rate limit)
       - name: The host's dependencies
+        if: steps.pinned.outputs.there == 'yes'
         working-directory: host
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: composer install --no-interaction --no-progress
       - name: MySQL ready
+        if: steps.pinned.outputs.there == 'yes'
         run: |
           for _ in $(seq 1 90); do
             docker logs db 2>&1 | grep -q "port: 3306  MySQL Community Server" && exit 0
@@ -97,6 +121,7 @@ jobs:
           echo "MySQL did not start" && docker logs db && exit 1
       # School OS never calls a loopback address: the sample calendar gets a private one
       - name: The sample Google Calendar API
+        if: steps.pinned.outputs.there == 'yes'
         run: |
           sudo ip addr add "${MOCK_ADDRESS%:*}/32" dev lo
           mkdir -p "$MOCK_SHARED"
@@ -104,17 +129,19 @@ jobs:
           for _ in $(seq 50); do [ -e "$MOCK_SHARED/ready" ] && exit 0; sleep 0.2; done
           cat "$RUNNER_TEMP/mock.log"; exit 1
       - name: Host trial
+        if: steps.pinned.outputs.there == 'yes'
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: package/bin/host-integration.sh host
       - name: The sample Directory API
+        if: steps.pinned.outputs.there == 'yes'
         run: |
           mkdir -p "$MOCK_DIRECTORY_SHARED"
           nohup php package/host-trial/directory-mock-server.php package host "$MOCK_DIRECTORY_SHARED" "${MOCK_DIRECTORY_ADDRESS%:*}" "${MOCK_DIRECTORY_ADDRESS#*:}" > "$RUNNER_TEMP/directory-mock.log" 2>&1 &
           for _ in $(seq 50); do [ -e "$MOCK_DIRECTORY_SHARED/ready" ] && exit 0; sleep 0.2; done
           cat "$RUNNER_TEMP/directory-mock.log"; exit 1
       - name: Directory host trial
-        if: success() || failure()
+        if: steps.pinned.outputs.there == 'yes' && (success() || failure())
         env:
           COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
         run: package/bin/host-integration-directory.sh host
