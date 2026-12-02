@@ -7,6 +7,7 @@ namespace SchoolOsAdapter\GoogleWorkspace;
 use DateTimeImmutable;
 use DateTimeZone;
 use Psr\Log\LoggerInterface;
+use SchoolOs\ModuleApi\ExternalCalendar\Attendee;
 use SchoolOs\ModuleApi\ExternalCalendar\BoundEvents;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarChanges;
 use SchoolOs\ModuleApi\ExternalCalendar\CalendarEvent;
@@ -127,6 +128,10 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
         }
         if ($this->mapping->ownership($stored, $owner, $key) !== [$owner, $key]) {
             throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'another event holds the key\'s id');
+        }
+        if (!isset(EventMapping::private($stored)[EventMapping::OWNER])) {
+            // a former writer's event: the guests added in the calendar stay, as they would on an event made here
+            $event = $event->with(['attendees' => self::joined($this->mapping->event($stored, [$owner, $key])->attendees ?? [], $event->attendees)]);
         }
         return $this->patch($calendar, $id, $stored, $event, CalendarEvent::FIELDS, false, true);
     }
@@ -355,10 +360,23 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
         return [$event->owner, $event->key];
     }
 
+    /**
+     * The stored guests (with their answers) and the event's guests not among them.
+     *
+     * @param list<Attendee> $stored
+     * @param list<Attendee> $wanted
+     * @return list<Attendee>
+     */
+    private static function joined(array $stored, array $wanted): array
+    {
+        $present = array_map(static fn (Attendee $a): string => $a->email, $stored);
+        return [...$stored, ...array_values(array_filter($wanted, static fn (Attendee $a): bool => !in_array($a->email, $present, true)))];
+    }
+
     private function mayWrite(CalendarRef $calendar): bool
     {
         foreach ($this->writable as $allowed) {
-            if (strcasecmp($allowed, $calendar->id) === 0
+            if ($allowed === '*' || strcasecmp($allowed, $calendar->id) === 0
                 || ($calendar->kind === CalendarRef::PERSONAL && str_starts_with($allowed, '@') && str_ends_with($calendar->id, strtolower($allowed)))) {
                 return true;
             }

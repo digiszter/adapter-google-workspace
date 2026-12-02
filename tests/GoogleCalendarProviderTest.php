@@ -144,6 +144,27 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
     }
 
+    public function testTakingOverAFormerWritersEventKeepsTheGuestsAddedInTheCalendar(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $legacyId = 'dg'.sha1('porta|7');
+        $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Old title', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
+            'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'attendees' => [['email' => 'added@example.org', 'responseStatus' => 'accepted'],
+                ['email' => 'host-guest@example.org', 'responseStatus' => 'needsAction']],
+            'extendedProperties' => ['private' => ['legacy' => 'porta']]]);
+        $provider = $this->provider(['legacy_marker' => 'legacy']);
+        $taken = $provider->create($calendar, $this->event('porta|7', changes: ['attendees' => [new Attendee('host-guest@example.org'),
+            new Attendee('new-guest@example.org')]]), false);
+        $this->assertSame([['added@example.org', Attendee::ACCEPTED], ['host-guest@example.org', Attendee::NEEDS_ACTION], ['new-guest@example.org', null]],
+            array_map(static fn (Attendee $a): array => [$a->email, $a->response], $taken->attendees), 'the guest added in the calendar stays, with its answer');
+        $this->assertStringContainsString('sendUpdates=none', $this->google->calls[count($this->google->calls) - 1]['url'], 'a takeover invites no one');
+
+        // the host's own event (a cancelled one revived) is written as the host wants it
+        $this->google->put(self::SHARED, ['attendees' => [['email' => 'added@example.org']], 'status' => 'cancelled'] + $this->stored($legacyId));
+        $revived = $provider->create($calendar, $this->event('porta|7'), false);
+        $this->assertSame([], $revived->attendees);
+    }
+
     public function testWithAFormerWritersMarkerAKeyNotBeginningWithItsOwnerKeepsTheFormerWritersId(): void
     {
         $calendar = CalendarRef::shared(self::SHARED);
@@ -254,6 +275,10 @@ final class GoogleCalendarProviderTest extends TestCase
             $this->assertSame(CalendarRefusal::FORBIDDEN, $e->reason);
         }
         $this->assertSame([], $this->google->calls);
+        // `*`: every calendar, the shared ones and the persons' (the token grant still names the accounts)
+        $every = $this->provider(['writable' => ['*']]);
+        $this->assertSame('Sample meeting', $every->create(CalendarRef::shared('other@group.calendar.example.test'), $this->event('porta|1'), false)->title);
+        $this->assertSame('Sample meeting', $every->create(CalendarRef::personal('someone@elsewhere.example.test'), $this->event('porta|2'), false)->title);
     }
 
     public function testVersionsMovedEventsAndDeletes(): void
