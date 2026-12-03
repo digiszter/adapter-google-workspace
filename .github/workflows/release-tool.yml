@@ -1,5 +1,5 @@
-# The release tool's own check, only on a pull request that changes how a release is made (bin/release.php, its tests,
-# .gitattributes, the release workflow): the package's CI (ci.yml) does not wait on it. bin/release.php's tests and
+# The release tool's own check, only on a pull request that changes how a release is made (bin/release.php, its tests
+# and their configuration, .gitattributes, the release workflow): the package's CI (ci.yml) does not wait on it. bin/release.php's tests and
 # analysis, then a rehearsal of release.yml's decisions on this repository's own history, nothing published: what the
 # merge would release; once that is released, a change of the lock, CI, the tests and the README releases nothing; a
 # fix of the code releases the next patch, and its package (only what an installation needs, the version in its
@@ -14,6 +14,8 @@ on:
       - .github/workflows/release-tool.yml
       - bin/phpstan-release.neon
       - bin/release.php
+      - phpstan.neon.dist
+      - phpunit.xml.dist
       - tests/ReleaseTest.php
 
 permissions:
