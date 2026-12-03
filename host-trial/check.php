@@ -34,13 +34,13 @@ switch ($argv[1]) {
         $expect(array_filter($calls, static fn (string $c): bool => !str_starts_with($c, 'TOKEN') && $who($c) !== 'token(robot@example.org)') === [],
             'every API call with the host\'s token');
         $expect(count($writes) === 3 && in_array("POST $path token(robot@example.org) 409", $writes, true) && in_array("PATCH $path/$a token(robot@example.org) 200", $writes, true)
-            && in_array("POST $path token(robot@example.org) 200", $writes, true), 'the former event taken over in one write, the new one created: '.implode(' | ', $writes));
+            && in_array("POST $path token(robot@example.org) 200", $writes, true), 'the built-in writer\'s event taken over in one write, the new one created: '.implode(' | ', $writes));
         $expect(($events[$a]['summary'] ?? '') === 'Sample Guest – Sample meeting' && $private($a)['sos_key'] === 'porta|'.$first && $private($a)['digiszter'] === 'porta',
-            'the former event at its id: the booking\'s title, its key, the former marker kept');
+            'the built-in writer\'s event at its id: the booking\'s title, its key, its marker kept');
         $expect($live($b) && $private($b)['sos_owner'] === 'porta' && $private($b)['digiszter'] === 'porta' && ($events[$b]['transparency'] ?? '') === 'transparent',
-            'the new event at the id the former writer derives, with its marker, not busy');
+            'the new event at the id the built-in writer derives, with its marker, not busy');
         $expect(count(array_filter($events, static fn (array $e): bool => ($e['status'] ?? '') !== 'cancelled')) === 4, 'no second event: 4 live');
-        $expect($live(PortaCalendar::eventId(999999)) && $live('personal0001'), 'the orphan of the former writer and the person\'s event are left alone');
+        $expect($live(PortaCalendar::eventId(999999)) && $live('personal0001'), 'an orphaned event of the built-in writer and the person\'s event are left alone');
         break;
     case 'quiet':
         $expect($writes === [], 'nothing written');
@@ -74,10 +74,10 @@ switch ($argv[1]) {
         $expect(($row['eredmeny'] ?? '') !== 'ok', 'the job failed');
         break;
     case 'handback':
-        // the binding switched off: the former writer is the porter calendar's writer again, and finds the events
+        // the binding switched off: the built-in writer is the porter calendar's writer again, and finds the events
         $expect(!PorterCalendarSync::takesOver(IntegrationBindings::configured()), 'the switched-off binding gives the calendar back');
         $expect($private($a)['digiszter'] === PortaCalendar::MARKER && $events[$a]['id'] === PortaCalendar::eventId($first),
-            'the former writer lists it by its marker and matches it by its id');
+            'the built-in writer lists it by its marker and matches it by its id');
         break;
 }
 exit($ok ? 0 : 1);

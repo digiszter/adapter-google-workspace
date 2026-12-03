@@ -25,7 +25,7 @@ use SchoolOsAdapter\GoogleWorkspace\Tests\Support\FakeGoogleCalendarApi;
 
 /**
  * The provider against the Google Calendar API in memory: the shared invariants of the port, the ids and the takeover
- * of a former writer's events (and the way back), the mapping of the fields, and Google's answers.
+ * of another writer's events (and the way back), the mapping of the fields, and Google's answers.
  */
 final class GoogleCalendarProviderTest extends TestCase
 {
@@ -108,7 +108,7 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->google->put(self::SHARED, ['id' => 'dg'.sha1('porta|8'), 'summary' => 'Other owner', 'start' => ['date' => '2026-12-07'],
             'end' => ['date' => '2026-12-08'], 'extendedProperties' => ['private' => ['legacy' => 'other']]]);
         $without = $this->provider();
-        $this->assertNull($without->find($calendar, 'porta', 'porta|7'), 'without the marker setting a former writer\'s event is foreign');
+        $this->assertNull($without->find($calendar, 'porta', 'porta|7'), 'without the marker setting another writer\'s event is foreign');
         try {
             $without->create($calendar, $this->event('porta|7'), false);
             $this->fail('a foreign event at the id');
@@ -130,15 +130,15 @@ final class GoogleCalendarProviderTest extends TestCase
         $private = EventMapping::private($this->stored($legacyId));
         ksort($private);
         $this->assertSame(['hash' => 'abc', 'legacy' => 'porta', 'sos_key' => 'porta|7', 'sos_owner' => 'porta', 'sos_p_fingerprint' => 'f1'],
-            $private, 'the former marker stays: the former writer finds it again');
+            $private, 'the other writer\'s marker stays: that writer finds it again');
         $this->assertSame(['porta|7'], self::keys($provider->managed($calendar, 'porta', new DateTimeImmutable('2026-12-07'), new DateTimeImmutable('2026-12-08'))));
-        $this->assertNull($provider->find($calendar, 'porta', 'porta|8'), 'another owner\'s former event stays foreign');
+        $this->assertNull($provider->find($calendar, 'porta', 'porta|8'), 'another owner\'s marked event stays foreign');
 
-        // a new event: at the id the former writer derives from the key, with its marker (it lists by the marker and matches by the id)
+        // a new event: at the id the other writer derives from the key, with its marker (it lists by the marker and matches by the id)
         $new = $provider->create($calendar, $this->event('porta|9'), false);
         $this->assertSame('dg'.sha1('porta|9'), $new->id);
         $this->assertSame('porta', EventMapping::private($this->stored($new->id))['legacy'] ?? null);
-        // the former writer takes it back (its own write over the event), and the adapter takes it over again
+        // the other writer takes it back (its own write over the event), and the adapter takes it over again
         $this->google->put(self::SHARED, ['extendedProperties' => ['private' => ['legacy' => 'porta', 'hash' => 'x']], 'summary' => 'Rewritten']
             + $this->stored($new->id));
         $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
@@ -168,7 +168,7 @@ final class GoogleCalendarProviderTest extends TestCase
     public function testWithAFormerWritersMarkerAKeyNotBeginningWithItsOwnerKeepsTheFormerWritersId(): void
     {
         $calendar = CalendarRef::shared(self::SHARED);
-        // the former writer derived every id from the key alone, also where the key names something else than the owner
+        // the other writer derives every id from the key alone, also where the key names something else than the owner
         $legacyId = 'dg'.sha1('substitution|3|2026-12-07');
         $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Old title', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
             'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'extendedProperties' => ['private' => ['legacy' => 'timetable']]]);
@@ -181,7 +181,7 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertSame(['POST /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events', 'PATCH /calendar/v3/calendars/'.rawurlencode(self::SHARED).'/events/'.$legacyId],
             $this->google->writes());
         $new = $provider->create($calendar, $this->event('group|5', changes: ['owner' => 'timetable']), false);
-        $this->assertSame('dg'.sha1('group|5'), $new->id, 'a new event at the id the former writer derives');
+        $this->assertSame('dg'.sha1('group|5'), $new->id, 'a new event at the id the other writer derives');
         // without the marker the owner keeps the ids of two owners apart
         $this->assertSame('dg'.sha1('timetable|group|6'), $this->provider()->create($calendar, $this->event('group|6', changes: ['owner' => 'timetable']), false)->id);
     }

@@ -80,10 +80,10 @@ YAML
 overlay true "['porter@group.calendar.example.test']" robot@example.org
 php bin/config.php validate > "$work/config-validate.txt" 2>&1 || { cat "$work/config-validate.txt"; fail 'the settings with the binding are refused'; }
 
-step '2. sample bookings, and the former writer'"'"'s events in the calendar'
+step '2. sample bookings, and the built-in writer'"'"'s events in the calendar'
 php "$adapter/host-trial/seed.php" || fail 'seed'
 
-step '3. the porter calendar sync: the former event taken over, the new one created'
+step '3. the porter calendar sync: the built-in writer'"'"'s event taken over, the new one created'
 sync
 check first || fail 'after the first round'
 
@@ -107,7 +107,7 @@ php "$adapter/host-trial/changes.php" || fail 'changes'
 step '8. the teacher'"'"'s and a booking label'"'"'s calendar, each under its own binding instance'
 overlay true "['porter@group.calendar.example.test', 'label@group.calendar.example.test', '@staff.example.test']" robot@example.org
 instances() { : > "$MOCK_SHARED/calls.log"; php "$adapter/host-trial/instances.php" "$@"; }
-instances seed || fail 'the label and the former events'
+instances seed || fail 'the label and the built-in writer events'
 instances teacher || fail 'the teacher calendar'
 instances teacher-again || fail 'the teacher calendar wrote again'
 instances label || fail 'the label calendar'
@@ -129,7 +129,7 @@ overlay true "['porter@group.calendar.example.test']" someone@example.org
 sync
 check notoken || fail 'a request went out'
 
-step '11. the binding switched off: the calendar goes back to the former writer'
+step '11. the binding switched off: the calendar goes back to the built-in writer'
 overlay false "['porter@group.calendar.example.test']" robot@example.org
 check handback || fail 'no way back'
 

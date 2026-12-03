@@ -1,7 +1,7 @@
 <?php
 // The teacher's and a booking label's calendar through the same installed adapter, each under its own binding instance
-// (`teacher`, `label`): the former writer's events taken over at their ids (keys beginning with the owner, and keys that
-// do not: `substitution|…`-like and a booking group's), new events created at the ids the former writer derives, a
+// (`teacher`, `label`): the built-in writer's events taken over at their ids (keys beginning with the owner, and keys that
+// do not: `substitution|…`-like and a booking group's), new events created at the ids the built-in writer derives, a
 // guest invited by the calendar, a person's event left alone, and a second round that writes nothing. Then a bound event
 // (`linked`, `linked-gone`): an event made in the label's calendar by hand and bound by the host to a booking of its own;
 // the booking's fields and guest written over it in place (the event stays the calendar's, with what people added there),
@@ -77,9 +77,9 @@ switch ($argv[1] ?? '') {
         $db->execute('INSERT INTO teremfoglalas_meghivottak (foglalasid, email) VALUES (?, ?)', [$invited, GUEST]);
         file_put_contents(trial_shared().'/instances.json', json_encode(['label' => $label, 'single' => $single, 'group' => $group,
             'members' => $members, 'invited' => $invited]));
-        // the former writers' events: a teacher's lesson and substitution, a booking's and a booking group's, each with its marker
+        // the built-in writers' events: a teacher's lesson and substitution, a booking's and a booking group's, each with its marker
         $former = static fn (string $key, string $marker, string $date, string $start): array => ['id' => 'dg'.sha1($key), 'summary' => 'Old title',
-            'start' => $at($date, $start), 'end' => $at($date, '23:00'), 'extendedProperties' => ['private' => ['digiszter' => $marker, 'hash' => 'former']]];
+            'start' => $at($date, $start), 'end' => $at($date, '23:00'), 'extendedProperties' => ['private' => ['digiszter' => $marker, 'hash' => 'sample']]];
         $made = [
             trial_call('POST', 'calendars/'.rawurlencode(TEACHER).'/events', $former($teacherKeys[0], 'orarend', $day(1), '08:00')),
             trial_call('POST', 'calendars/'.rawurlencode(TEACHER).'/events', $former($teacherKeys[1], 'orarend', $day(1), '09:00')),
@@ -89,7 +89,7 @@ switch ($argv[1] ?? '') {
                 'start' => $at($day(2), '14:00'), 'end' => $at($day(2), '15:00')]),
         ];
         $expect(array_map(static fn (array $answer): int => $answer[0], $made) === [200, 200, 200, 200, 200],
-            '4 bookings of a label (one single, a group of two, one with a guest), 4 former events and a person\'s event');
+            '4 bookings of a label (one single, a group of two, one with a guest), 4 built-in writers\' events and a person\'s event');
         file_put_contents(trial_shared().'/calls.log', '');
         break;
     case 'teacher':
@@ -101,10 +101,10 @@ switch ($argv[1] ?? '') {
             "POST $p token(".TEACHER.') 409', "PATCH $p/".$id($teacherKeys[1]).' token('.TEACHER.') 200', "POST $p token(".TEACHER.') 200'],
             'the lesson and the substitution taken over at their ids, the duty created: '.implode(' | ', $writes()));
         $events = $live(trial_events(TEACHER));
-        $expect(array_keys($events) === array_map($id, $teacherKeys), 'no second event: the former writer\'s ids, also for the keys not beginning with the owner');
+        $expect(array_keys($events) === array_map($id, $teacherKeys), 'no second event: the built-in writer\'s ids, also for the keys not beginning with the owner');
         $expect(array_map(static fn (array $e): string => $e['summary'].'|'.($e['extendedProperties']['private']['sos_owner'] ?? '').'|'
             .($e['extendedProperties']['private']['digiszter'] ?? ''), array_values($events)) === ['Sample lesson 1|orarend|orarend', 'Sample lesson 2|orarend|orarend',
-            'Sample lesson 3|orarend|orarend'], 'the host\'s titles, its owner, the former marker kept (the way back stays open)');
+            'Sample lesson 3|orarend|orarend'], 'the host\'s titles, its owner, the built-in writer\'s marker kept (the way back stays open)');
         break;
     case 'teacher-again':
     case 'label-again':
@@ -122,14 +122,14 @@ switch ($argv[1] ?? '') {
         $group = $id('cimke-csoport|'.$s['group']);
         $invited = $id('cimke|'.$s['invited']);
         $expect($writes() === ["POST $p $robot 409", "PATCH $p/$single $robot 200", "POST $p $robot 409", "PATCH $p/$group $robot 200", "POST $p $robot 200"],
-            'the booking\'s and the group\'s former events taken over at their ids, the new one created: '.implode(' | ', $writes()));
+            'the booking\'s and the group\'s built-in writer events taken over at their ids, the new one created: '.implode(' | ', $writes()));
         $events = $live(trial_events(LABEL_CALENDAR));
         ksort($events);
         $expected = [$single, $group, $invited, 'personal0002'];
         sort($expected);
         $expect(array_keys($events) === $expected, 'no second event; the person\'s event left alone');
         $expect(str_contains((string) ($events[$group]['summary'] ?? ''), 'Sample group') && ($events[$group]['extendedProperties']['private']['sos_key'] ?? '')
-            === 'cimke-csoport|'.$s['group'] && ($events[$group]['extendedProperties']['private']['digiszter'] ?? '') === 'cimke', 'the group\'s one event, under its key, the former marker kept');
+            === 'cimke-csoport|'.$s['group'] && ($events[$group]['extendedProperties']['private']['digiszter'] ?? '') === 'cimke', 'the group\'s one event, under its key, the built-in writer\'s marker kept');
         $expect(array_column($events[$invited]['attendees'] ?? [], 'email') === [GUEST] && (array) json_decode((string) @file_get_contents(trial_shared().'/invited.json'), true) === [GUEST],
             'the guest of the booking\'s note on its event, invited by the calendar once');
         $expect(($events['personal0002']['summary'] ?? '') === 'Added by hand' && !isset($events['personal0002']['extendedProperties']), 'the person\'s event untouched');

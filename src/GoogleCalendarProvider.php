@@ -27,7 +27,7 @@ use SchoolOs\ModuleApi\Settings\Settings;
  * name through the token grant's delegation).
  *
  * - create: the event goes in at its derived id; if the id is taken (409), the event there is read: the owner's own
- *   event of the key (a cancelled one too), or a former writer's event of the key ({@see EventMapping::ownership()}),
+ *   event of the key (a cancelled one too), or another writer's event of the key ({@see EventMapping::ownership()}),
  *   is taken over and written again without notifying anyone; anything else there is refused (`forbidden`), and the
  *   remains of a moved event are `gone`;
  * - update and delete: only an event at its owner's and key's id; the event is read first (its owner, its version, the
@@ -118,7 +118,7 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
         if ($status !== 409) {
             throw $this->refusal($status, 'create');
         }
-        // the id is taken: the owner's event of the key (a cancelled one too) or a former writer's is taken over, nothing else
+        // the id is taken: the owner's event of the key (a cancelled one too) or another writer's is taken over, nothing else
         $stored = $this->stored($calendar, $id);
         if ($stored === null) {
             throw new OutboundFailure(Outcome::transient('the event\'s id is taken, but no event is there (yet)'));
@@ -130,7 +130,7 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
             throw new CalendarRefusal(CalendarRefusal::FORBIDDEN, 'another event holds the key\'s id');
         }
         if (!isset(EventMapping::private($stored)[EventMapping::OWNER])) {
-            // a former writer's event: the guests added in the calendar stay, as they would on an event made here
+            // another writer's event: the guests added in the calendar stay, as they would on an event made here
             $event = $event->with(['attendees' => self::joined($this->mapping->event($stored, [$owner, $key])->attendees ?? [], $event->attendees)]);
         }
         return $this->patch($calendar, $id, $stored, $event, CalendarEvent::FIELDS, false, true);
