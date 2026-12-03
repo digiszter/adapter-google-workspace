@@ -19,7 +19,8 @@ step() { printf '\n==== %s ====\n' "$*"; }
 check() { php "$adapter/host-trial/directory-check.php" "$@"; }
 fresh() { : > "$MOCK_SHARED/calls.log"; }
 base="$DIGISZTER_CONFIG"
-version="$(php -r 'echo json_decode(file_get_contents($argv[1]), true)["version"];' "$adapter/composer.json")"
+# the working copy has no version of its own (a release's version is its tag): it is installed as 0.0.0
+version=0.0.0
 work="$(mktemp -d)"
 scope='https://www.googleapis.com/auth/'
 # a sample service-account key of a binding: its JSON file the binding's secret, its public half a key of its issuer
@@ -36,7 +37,7 @@ use_key() {   # $1: the binding, $2: the key's name: the binding's secret
 for binding in read write credentials; do new_key "$binding" first; use_key "$binding" first; done
 
 step "1. the adapter $version installed from its checkout"
-composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false}}"
+composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false, \"versions\": {\"digiszter/adapter-google-workspace\": \"$version\"}}}"
 composer require "digiszter/adapter-google-workspace:$version" --no-interaction --no-progress --quiet || { fail 'composer require'; exit 1; }
 php bin/modules.php check > "$work/modules-check.txt" 2>&1 || { cat "$work/modules-check.txt"; fail 'modules.php check'; }
 grep -E "^google_workspace: digiszter/adapter-google-workspace $version" "$work/modules-check.txt" || { cat "$work/modules-check.txt"; fail 'the check does not list the module'; }

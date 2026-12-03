@@ -1,0 +1,7 @@
+# bin/release.php and its tests, at the same level as the package: the release tool's workflow analyses them
+# (.github/workflows/release-tool.yml), the package's CI does not (vendor/bin/phpstan analyse -c bin/phpstan-release.neon).
+parameters:
+    level: max
+    paths:
+        - release.php
+        - ../tests/ReleaseTest.php

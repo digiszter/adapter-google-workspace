@@ -20,7 +20,8 @@ step() { printf '\n==== %s ====\n' "$*"; }
 check() { php "$adapter/host-trial/check.php" "$@"; }
 sync() { : > "$MOCK_SHARED/calls.log"; php bin/utemezo.php --futtat naptarszinkron; echo "  exit $?"; }
 base="$DIGISZTER_CONFIG"
-version="$(php -r 'echo json_decode(file_get_contents($argv[1]), true)["version"];' "$adapter/composer.json")"
+# the working copy has no version of its own (a release's version is its tag): it is installed as 0.0.0
+version=0.0.0
 work="$(mktemp -d)"
 # a fresh sample service-account key: its JSON file is the binding's secret, its public half the token endpoint's
 php -r '$k = openssl_pkey_new(["private_key_bits" => 2048, "private_key_type" => OPENSSL_KEYTYPE_RSA]); openssl_pkey_export($k, $pem);
@@ -29,7 +30,7 @@ php -r '$k = openssl_pkey_new(["private_key_bits" => 2048, "private_key_type" =>
 chmod 0600 "$DIGISZTER_SECRETS_DIR/calendar_service_account"
 
 step "1. the adapter $version installed from its checkout"
-composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false}}"
+composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false, \"versions\": {\"digiszter/adapter-google-workspace\": \"$version\"}}}"
 composer require "digiszter/adapter-google-workspace:$version" --no-interaction --no-progress --quiet || { fail 'composer require'; exit 1; }
 php bin/modules.php check > "$work/modules-check.txt" 2>&1 || { cat "$work/modules-check.txt"; fail 'modules.php check'; }
 grep -E "^google_workspace: digiszter/adapter-google-workspace $version" "$work/modules-check.txt" || { cat "$work/modules-check.txt"; fail 'the check does not list the module'; }
