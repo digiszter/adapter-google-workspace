@@ -44,7 +44,7 @@ Capabilities: `personal`, `attendees`, `notify`, `versions`, `changes`, `series`
 | `writable` | calendars it may write: a calendar id, a person's address, `@<domain>`, or `*`; empty: read only |
 | `zone` | time zone of a timed event that names none (default `UTC`) |
 | `id_namespace` | mixed into new event ids, when several installations write one calendar; empty: none |
-| `legacy_marker` | private property another writer marks its events with; such an event at its key's id is adopted, and new events carry the marker too; empty: none |
+| `legacy_marker` | private property another writer marks its events with; such an event at its key's id is adopted, new events carry the marker too, and ids derive from the key alone; empty: none |
 | `muted_color`, `strong_color` | event colours of the two tones (default 8 and 6) |
 
 ### Binding
