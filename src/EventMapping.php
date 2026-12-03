@@ -16,7 +16,7 @@ use SchoolOs\ModuleApi\InvalidInput;
  * Google's event resource ↔ the port's {@see CalendarEvent}; no Google field reaches the host. The private extended
  * properties carry the owner (`sos_owner`), the key (`sos_key`) and the host's properties (`sos_p_<name>`); the other
  * private properties are left as they are. An event's id is derived from its owner and key ({@see id()}), so a create
- * is idempotent and a former writer's event of the same key is found at the same id. A timed event is written as its
+ * is idempotent and another writer's event of the same key is found at the same id. A timed event is written as its
  * wall time with its zone (`dateTime` without an offset, `timeZone`), read back in the zone it names; the tone is the
  * event colour; `busy` is the transparency; the version is the etag. A series' rule is its `recurrence`: one `RRULE`
  * and its `EXDATE`s (the port has no place for an `RDATE` or an `EXRULE`).
@@ -40,7 +40,7 @@ final class EventMapping
 
     /**
      * The id of an owner's event of a key: `dg` and a SHA-1 in hex (Google's base32hex alphabet), of the key when it
-     * already begins with `<owner>|`, or when a former writer's marker is set (its ids are of the key alone, whatever the
+     * already begins with `<owner>|`, or when another writer's marker is set (its ids are of the key alone, whatever the
      * key begins with), else of `<owner>|<key>`; with a namespace, of `<namespace>|…`.
      */
     public function id(string $owner, string $key): string
@@ -50,7 +50,7 @@ final class EventMapping
     }
 
     /**
-     * Whose the stored event is: [owner, key] of the host's event, of the asked owner's and key's event of a former writer
+     * Whose the stored event is: [owner, key] of the host's event, of the asked owner's and key's event of another writer
      * (its marker names the owner, it has no key, and it is at that key's id), or null (foreign).
      *
      * @param array<string,mixed> $stored
@@ -270,7 +270,7 @@ final class EventMapping
     }
 
     /**
-     * The private properties of the host's event: its owner, key and properties (with the former writer's marker, when
+     * The private properties of the host's event: its owner, key and properties (with the other writer's marker, when
      * set); a property the stored event has and the event no more is removed (null).
      *
      * @param array<string,mixed> $stored

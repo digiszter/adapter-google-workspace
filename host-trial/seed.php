@@ -1,6 +1,6 @@
 <?php
 // The trial's sample data: in the host's disposable database a room and three bookings (the first two shown at the
-// porter's desk, tomorrow and the day after; the third not), and in the sample calendar the former writer's events (the
+// porter's desk, tomorrow and the day after; the third not), and in the sample calendar the built-in writer's events (the
 // first booking's, and one of a booking long gone) and a person's own event. With `clean`, only the removal.
 // Usage: php host-trial/seed.php [clean]   (run in the host directory, with MOCK_ADDRESS)
 declare(strict_types=1);
@@ -30,10 +30,10 @@ foreach ([['Sample meeting', 1, 1], ['Sample visit', 2, 1], ['Not at the desk', 
     $ids[] = (int) $db->fetch('SELECT MAX(foglalasid) AS id FROM teremfoglalasok')['id'];
 }
 file_put_contents(trial_shared().'/bookings.json', json_encode($ids));
-// the former writer's events: the first booking's (its id from the key, its marker and hash) and an orphan's
+// the built-in writer's events: the first booking's (its id from the key, its marker and hash) and an orphaned one's
 $former = static fn (string $key, string $title, string $date): array => ['id' => 'dg'.sha1($key), 'summary' => $title,
     'start' => ['dateTime' => $date.'T08:00:00', 'timeZone' => 'Europe/Budapest'], 'end' => ['dateTime' => $date.'T09:30:00', 'timeZone' => 'Europe/Budapest'],
-    'transparency' => 'transparent', 'extendedProperties' => ['private' => ['digiszter' => 'porta', 'hash' => 'former']]];
+    'transparency' => 'transparent', 'extendedProperties' => ['private' => ['digiszter' => 'porta', 'hash' => 'sample']]];
 $ok = trial_call('POST', 'calendars/'.rawurlencode(TRIAL_CALENDAR).'/events', $former('porta|'.$ids[0], 'Sample Guest – Old title', $day(1)))[0] === 200
     && trial_call('POST', 'calendars/'.rawurlencode(TRIAL_CALENDAR).'/events', $former('porta|999999', 'Sample Guest – Gone', $day(1)))[0] === 200
     && trial_call('POST', 'calendars/'.rawurlencode(TRIAL_CALENDAR).'/events', ['id' => 'personal0001', 'summary' => 'A person\'s own note',

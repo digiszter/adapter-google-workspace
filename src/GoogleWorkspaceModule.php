@@ -50,9 +50,9 @@ final class GoogleWorkspaceModule implements Module
         $registrar->setting('zone', Setting::string()->nonEmpty()->default('UTC')->example('Europe/Budapest')
             ->describe('the time zone of a read timed event that names none'));
         $registrar->setting('id_namespace', Setting::string()->pattern('/^[a-z0-9_]{0,32}$/')->default('')
-            ->describe('mixed into the ids of the events it creates, so that two installations writing one calendar never collide; empty: none (the ids the former built-in writer used)'));
+            ->describe('mixed into the ids of the events it creates, so that two installations writing one calendar never collide; empty: none'));
         $registrar->setting('legacy_marker', Setting::string()->pattern('/^([a-z][a-z0-9_]{0,31})?$/')->default('')
-            ->describe('the private property a former writer marked its events with (its value: the owner); such an event at its key\'s id is taken over, and new events carry it too, so that the former writer can take them back; empty: none'));
+            ->describe('the private property another writer marks its events with (its value: the owner); such an event at its key\'s id is taken over, and new events carry it too, so that the other writer can take them back; empty: none'));
         $registrar->setting('muted_color', Setting::string()->pattern('/^[0-9]{1,2}$/')->default('8')->describe('the event colour of the muted tone'));
         $registrar->setting('strong_color', Setting::string()->pattern('/^[0-9]{1,2}$/')->default('6')->describe('the event colour of the strong tone'));
         $registrar->setting('directory_api_url', Setting::string()->pattern('~^https://[^\s/?#@]+/([^\s?#]*/)?$~')
