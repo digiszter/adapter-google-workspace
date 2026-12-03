@@ -1,65 +1,194 @@
-# A release is made by a push to main whose composer.json version has no GitHub Release yet: a merged pull request that
-# bumps "version" and dates its CHANGELOG.md entry (`## X.Y.Z (YYYY-MM-DD)`). The run checks once more (./ci.sh), creates
-# the tag vX.Y.Z on that commit and publishes the GitHub Release with the package (git archive) and its SHA256SUMS. A
-# version is released once and never replaced: a run whose version already has a release, or whose entry is still
-# `(unreleased)`, does nothing.
+# The release, by itself: main's newest commit that passed CI is released when its package differs from the last
+# published release's; nobody writes a version, a changelog entry or a hash (README.md, Releases). The host trial
+# (host-trial.yml) is no gate of it.
+#
+# When: after CI on a push to main, and every day and by hand for a run that never started or stopped (when main's head
+# has no CI run at all, its ./ci.sh runs here). What: the chosen commit's own bin/release.php plan, from the git
+# history: the package's content (what git archive puts in it by .gitattributes, and the build's inputs) against the
+# last published release's decides whether, the Conventional Commits since (merges too) decide the version. Before
+# anything is published: the zip (the version only in its composer.json) and SHA256SUMS, installed into an empty
+# Composer project from the zip and from the tag of a git repository (as the installations take it), then a draft
+# release with both, read back and compared. Only then is it published, which makes the tag vX.Y.Z on the commit
+# (immutable releases lock the tag and the files). A published release is verified (its tag, its files against
+# SHA256SUMS and GitHub's digests), also on a rerun.
+# Every stop is recovered by a rerun or the next run: a draft is made again, a published release verified again. A
+# published version is never made again: a commit already released releases nothing, a tag of another commit is passed.
+# bin/release.php is the module template's (digiszter/module-template), unchanged; its tests and a rehearsal on this
+# repository's history run in release-tool.yml.
 name: release
 
 on:
-  push:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
     branches: [main]
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+    inputs:
+      raise:
+        description: 'At least this (on 0.x: minor = the next 0.y, major = 1.0.0); it releases an unchanged package too'
+        type: choice
+        options: [auto, minor, major]
+        default: auto
 
 permissions:
   contents: read
 
 jobs:
   release:
+    # CI of a push to this repository's main passed, or a fallback run
+    if: >-
+      github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success'
+      && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     permissions:
       contents: write
+      actions: read
     concurrency:
       group: release
       cancel-in-progress: false
+    defaults:
+      run:
+        # -eo pipefail: a failing step of a pipe fails the step
+        shell: bash
     env:
       GH_TOKEN: ${{ github.token }}
+      # the commit a tag of this repository is on (none: empty), from GitHub, not from the clone
+      TAGGED: >-
+        gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$TAG" --jq ".[] | select(.ref == \"refs/tags/$TAG\")
+        | .object | .type + \" \" + .sha" | { read -r type sha || exit 0; [ "$type" = commit ] && echo "$sha"
+        || gh api "repos/$GITHUB_REPOSITORY/git/tags/$sha" --jq .object.sha; }
+      # Composer reads the release repositories through GitHub's API with the run's own token, not anonymously
+      COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: main
+          fetch-depth: 0
           persist-credentials: false
-      - name: a version without a release
-        id: plan
+      # main's newest commit whose CI passed on its push (whatever order the runs end in, the newest one is released);
+      # main's head itself when CI never ran on it (a fallback run): then ./ci.sh runs here
+      - name: the commit
+        id: commit
         run: |
-          version=$(jq -r .version composer.json)
-          printf '%s' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "composer.json has no X.Y.Z version"; exit 1; }
-          grep -q "^## $version " CHANGELOG.md || { echo "CHANGELOG.md has no entry for $version"; exit 1; }
-          if grep -q "^## $version (unreleased)" CHANGELOG.md; then
-            echo "$version is not released yet (CHANGELOG.md): nothing to do"; echo go=no >> "$GITHUB_OUTPUT"; exit 0
-          fi
-          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $GH_TOKEN" \
-            "$GITHUB_API_URL/repos/$GITHUB_REPOSITORY/releases/tags/v$version")
-          case $code in
-            200) echo "v$version is released already: nothing to do"; echo go=no >> "$GITHUB_OUTPUT" ;;
-            404) printf 'go=yes\nversion=%s\n' "$version" >> "$GITHUB_OUTPUT" ;;
-            *) echo "the release v$version: HTTP $code"; exit 1 ;;
-          esac
-      - if: steps.plan.outputs.go == 'yes'
+          [ "$GITHUB_EVENT_NAME" != workflow_dispatch ] || [ "$GITHUB_REF" = refs/heads/main ] \
+            || { echo "::error::a release is made of main only"; exit 1; }
+          runs="repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs"
+          passed=$(gh api "$runs?branch=main&event=push&status=success&per_page=100" --jq '.workflow_runs[].head_sha')
+          head=$(git rev-parse HEAD)
+          for commit in $(git rev-list --first-parent --max-count=100 HEAD); do
+            if printf '%s\n' "$passed" | grep -qx "$commit"; then
+              printf 'sha=%s\nci=passed\n' "$commit" >> "$GITHUB_OUTPUT"; echo "$commit: CI passed"; exit 0
+            fi
+            if [ "$commit" = "$head" ] && [ "$GITHUB_EVENT_NAME" != workflow_run ] \
+              && [ "$(gh api "$runs?head_sha=$head&event=push" --jq .total_count)" = 0 ]; then
+              printf 'sha=%s\nci=here\n' "$commit" >> "$GITHUB_OUTPUT"; echo "$commit: CI never ran on it, it runs here"; exit 0
+            fi
+          done
+          echo "::error::none of main's last 100 commits has passed CI: nothing can be released"; exit 1
+      - name: the plan
+        id: plan
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          RAISE: ${{ inputs.raise || 'auto' }}
+        run: |
+          # the commit's own bin/release.php plans and builds it, not a newer one of main's
+          git checkout --quiet "$SHA"
+          [ -f bin/release.php ] || { echo "::error::$SHA has no bin/release.php: this workflow cannot release it"; exit 1; }
+          gh release list --exclude-drafts --limit 1000 --json tagName,isDraft,isPrerelease > "$RUNNER_TEMP/releases.json"
+          php bin/release.php plan --releases "$RUNNER_TEMP/releases.json" --sha "$SHA" --repository "$GITHUB_REPOSITORY" \
+            --raise "$RAISE" --notes "$RUNNER_TEMP/notes.md" | tee -a "$GITHUB_OUTPUT"
+      - if: steps.plan.outputs.action == 'release'
         uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
         with:
           php-version: '8.3'
+          extensions: zip
           coverage: none
           tools: composer:v2
-      - if: steps.plan.outputs.go == 'yes'
+      - if: steps.plan.outputs.action == 'release' && steps.commit.outputs.ci == 'here'
         run: ./ci.sh
+      - name: the package
+        if: steps.plan.outputs.action == 'release'
         env:
-          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
-      - if: steps.plan.outputs.go == 'yes'
-        name: tag and release
-        env:
+          SHA: ${{ steps.commit.outputs.sha }}
           VERSION: ${{ steps.plan.outputs.version }}
         run: |
-          mkdir dist
-          git archive --format=zip --prefix="adapter-google-workspace-$VERSION/" -o "dist/adapter-google-workspace-$VERSION.zip" "$GITHUB_SHA"
-          (cd dist && sha256sum ./*.zip > SHA256SUMS)
-          notes=$(awk -v v="## $VERSION " 'index($0, v) == 1 {on = 1; next} /^## / {on = 0} on' CHANGELOG.md)
-          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" --notes "$notes" dist/*
+          php bin/release.php build --sha "$SHA" --version "$VERSION" --out "$RUNNER_TEMP/dist"
+          cat "$RUNNER_TEMP/dist/SHA256SUMS"
+      # as a consumer takes it, in an empty project with the module API from its release repository: the zip, and the
+      # tag of a git repository (an installation's vcs source; Composer skips a tag its composer.json disagrees with)
+      - name: the package installs
+        if: steps.plan.outputs.action == 'release'
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          VERSION: ${{ steps.plan.outputs.version }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          PACKAGE: ${{ steps.plan.outputs.package }}
+          MODULE: ${{ steps.plan.outputs.module }}
+        run: |
+          git tag "$TAG" "$SHA" 2>/dev/null || [ "$(git rev-parse "$TAG^{commit}")" = "$SHA" ]
+          for source in artifact vcs; do
+            consumer="$RUNNER_TEMP/consumer-$source"
+            mkdir "$consumer"
+            if [ $source = artifact ]; then url="$RUNNER_TEMP/dist"; else url="$PWD"; fi
+            jq -n --arg type $source --arg url "$url" '{repositories: [{type: $type, url: $url},
+              {type: "vcs", url: "https://github.com/digiszter/module-api"}], "minimum-stability": "stable"}' > "$consumer/composer.json"
+            (cd "$consumer" && composer require "$PACKAGE:$VERSION" --no-interaction --no-progress \
+              && php -r 'require "vendor/autoload.php"; exit(class_exists(getenv("MODULE")) ? 0 : 1);') \
+              || { echo "::error::the package does not install from its $source"; exit 1; }
+          done
+      # a draft first (no tag yet; one left by a stopped run is made again), read back; the tag must not be elsewhere
+      - name: publish the release
+        if: steps.plan.outputs.action == 'release'
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          TAG: ${{ steps.plan.outputs.tag }}
+        run: |
+          if [ "$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --yes
+          fi
+          gh release create "$TAG" --draft --target "$SHA" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" \
+            "$RUNNER_TEMP"/dist/*
+          gh release download "$TAG" --dir "$RUNNER_TEMP/draft"
+          for file in "$RUNNER_TEMP"/dist/*; do cmp "$file" "$RUNNER_TEMP/draft/${file##*/}"; done
+          tagged=$(eval "$TAGGED")
+          [ -z "$tagged" ] || [ "$tagged" = "$SHA" ] || { echo "::error::$TAG is on $tagged now, not on $SHA"; exit 1; }
+          gh release edit "$TAG" --draft=false --latest
+      - name: verify the release
+        if: steps.plan.outputs.verify != ''
+        env:
+          SHA: ${{ steps.commit.outputs.sha }}
+          TAG: ${{ steps.plan.outputs.verify }}
+          RELEASED: ${{ steps.plan.outputs.action == 'release' }}
+        run: |
+          release=$(gh release view "$TAG" --json isDraft,isImmutable,assets)
+          [ "$(printf '%s' "$release" | jq .isDraft)" = false ] || { echo "::error::$TAG is still a draft"; exit 1; }
+          tagged=$(eval "$TAGGED")
+          [ "$tagged" = "$SHA" ] || { echo "::error::$TAG is on ${tagged:-no commit}, not on $SHA"; exit 1; }
+          gh release download "$TAG" --dir "$RUNNER_TEMP/published"
+          cd "$RUNNER_TEMP/published"
+          sha256sum -c SHA256SUMS
+          printf '%s' "$release" | jq -r '.assets[] | select(.digest != null) | "\(.digest | ltrimstr("sha256:"))  \(.name)"' \
+            | sha256sum -c -
+          if [ "$RELEASED" = true ]; then
+            for file in "$RUNNER_TEMP"/dist/*; do cmp "$file" "${file##*/}"; done
+          fi
+          [ "$(printf '%s' "$release" | jq .isImmutable)" = true ] \
+            || echo "::warning::$TAG is not immutable: switch immutable releases on (README.md, Releases)"
+          echo "$TAG: published on $SHA, its files match SHA256SUMS and GitHub's digests"
+      - name: summary
+        if: always() && steps.plan.outputs.action != ''
+        env:
+          ACTION: ${{ steps.plan.outputs.action }}
+          TAG: ${{ steps.plan.outputs.tag }}
+          BASE: ${{ steps.plan.outputs.base }}
+          LEVEL: ${{ steps.plan.outputs.level }}
+          SHA: ${{ steps.commit.outputs.sha }}
+        run: |
+          if [ "$ACTION" = release ]; then
+            { echo "### $TAG ($LEVEL${BASE:+ after $BASE}) of $SHA"; echo; cat "$RUNNER_TEMP/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "### Nothing to release: $SHA's package is the one of ${BASE:-no release}" >> "$GITHUB_STEP_SUMMARY"
+          fi

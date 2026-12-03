@@ -2,7 +2,6 @@
     "name": "digiszter/adapter-google-workspace",
     "description": "The Google Workspace adapters of School OS: core.calendar on Google Calendar and core.directory on the Admin SDK Directory API, through service accounts.",
     "type": "school-os-module",
-    "version": "0.3.0",
     "license": "Apache-2.0",
     "keywords": [
         "calendar",

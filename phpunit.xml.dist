@@ -4,10 +4,16 @@
          bootstrap="vendor/autoload.php"
          colors="true"
          failOnWarning="true"
-         failOnRisky="true">
+         failOnRisky="true"
+         defaultTestSuite="adapter-google-workspace">
     <testsuites>
         <testsuite name="adapter-google-workspace">
             <directory>tests</directory>
+            <exclude>tests/ReleaseTest.php</exclude>
+        </testsuite>
+        <!-- bin/release.php's own tests: the release tool's workflow runs them (release-tool.yml), the package's CI does not -->
+        <testsuite name="release">
+            <file>tests/ReleaseTest.php</file>
         </testsuite>
     </testsuites>
     <source>

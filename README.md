@@ -124,7 +124,8 @@ round right before the binding is switched on: an event of a booking it already 
 alone.
 
 **Upgrade.** A new version of the package; nothing is stored outside the calendar. A version that changes the id
-scheme or the properties says so in its changelog, with its way back.
+scheme or the properties is a breaking one (its commit's `!`): its release notes name it, and its pull request says
+its way back.
 
 **Roll back.** Switch the binding off (`enabled: false`). The host's former writer is the calendar's writer again, finds
 the events by the marker and their ids, and rewrites them in its own form; the adapter's properties stay on the events
@@ -243,8 +244,8 @@ shortly before it expires (an hour at most), so a running process picks the new 
 through the adapter, and nothing can be written. Compare the host's read-only diff with the directory. Then switch on
 `write` and `credentials`, with the host's write lock naming only a test account; open the lock when that works.
 
-**Upgrade.** A new version of the package; nothing is stored. A version that changes what a call sends says so in its
-changelog, with its way back.
+**Upgrade.** A new version of the package; nothing is stored. A version that changes what a call sends is a breaking one
+(its commit's `!`): its release notes name it, and its pull request says its way back.
 
 **Roll back.** Switch the bindings off (`enabled: false`): the host's uses fall back to what the host used before the
 binding (or are off, fail closed). Nothing in the directory is changed, renamed or deleted by the switch, and after a
@@ -324,12 +325,72 @@ MOCK_DIRECTORY_ADDRESS=<private address>:8444 MOCK_DIRECTORY_SHARED=/tmp/mock-di
 
 ## Releases
 
-A merged pull request that bumps `version` in `composer.json` and dates its `CHANGELOG.md` entry
-(`## X.Y.Z (YYYY-MM-DD)`; an `(unreleased)` entry is not released) is released by
-`.github/workflows/release.yml`, in the same run and with the workflow's own token: the check once more, the tag
-`vX.Y.Z` and a GitHub Release with the package (`git archive` of that commit) and its `SHA256SUMS`. A version is
-released once: a run whose version has a release already, or whose entry is not dated, does nothing, and the tags
-`v*` can be neither moved nor deleted. A failed run is simply run again.
+A release is made by `.github/workflows/release.yml` from what is merged, with the workflow's own token: nobody writes
+a version, a changelog entry, a tag or a hash. What a person decides is in the commits: the change itself, and its
+Conventional Commits type, which the review checks like the rest of the change. `bin/release.php` is the module
+template's (`digiszter/module-template`), unchanged.
+
+**What needs a release.** The package is what `git archive` puts in by `.gitattributes`: what an installation runs. The
+workflow compares the package's content at main's newest commit whose CI passed with the last published release's
+(every file's content; `composer.json` without what Composer ignores in an installed package; the build's own inputs,
+`.gitattributes` and `bin/release.php`), not file names, versions or changelog lines:
+
+| Released | Not released |
+|---|---|
+| the code (`src/`), `LICENSE` | the tests, the host trial (`host-trial/`, `bin/host-*`), `README.md`, `CHANGELOG.md` |
+| `composer.json`: the name, the type, `require` (the module API's range, PHP), `autoload`, `extra` (the module), the description | `composer.lock` (Renovate's updates too), `require-dev`, `autoload-dev`, `config`, `repositories` |
+| how it is built: `.gitattributes` (what goes in, and how), `bin/release.php` | CI (`.github/`), `ci.sh`, the rest of `bin/`, the PHPStan and PHPUnit configuration, `renovate.json` |
+
+The lock is CI's: it says which module API the tests ran on, an installation resolves its own. A new module API or test
+kit release is a CI run here, never a release: the package asks for the API by range (`^2.3`), and only a change of
+that range is a release.
+
+**The version.** Semantic Versioning on what an installation sees. Each commit since the last release that changes the
+package counts by its subject; a merge by its own subject when it has a type, or by the pull request's title under
+GitHub's "Merge pull request #N from …". `type!:` (any type) or a `BREAKING CHANGE:` footer breaks (a removed or
+renamed setting, a changed id scheme or event property, a raised module API major or PHP floor), `feat:` adds (a new
+setting with a default, a capability, a provider), anything else fixes; a subject without a type counts as a fix, with
+a warning in the run. A changed `require` is at least a feature by itself. On 0.x only a breaking change moves the
+minor (`0.Y.Z` → `0.(Y+1).0`), everything else is the next patch, as Composer's `^0.Y` stops at the next minor; from
+1.0.0 on a break is the next major, a feature the next minor, a fix the next patch. 1.0.0 is a decision: run the
+workflow by hand (Actions → release → Run workflow) with `raise: major`; `raise: minor` makes the next 0.Y on purpose.
+
+What the merge will release, before it (`gh` reads the releases):
+
+```sh
+php bin/release.php plan --releases <(gh release list --json tagName,isDraft,isPrerelease)
+```
+
+**Releasing.** When CI passes on a merge to `main`, the workflow takes main's newest commit whose CI passed (whatever
+order the runs end in) and that commit's own `bin/release.php`: the plan (nothing to release, a green run that says so;
+or the version and the notes, the subjects of the commits that changed the package); the zip
+(`adapter-google-workspace-X.Y.Z.zip`, its `composer.json` carrying the version) and `SHA256SUMS`, the same bytes for
+the same commit; the zip and the tag installed into an empty Composer project, as an installation takes them; a draft
+release with both, read back; only then published, which makes the tag `vX.Y.Z`; and the published release verified
+(its tag on the commit, its files against `SHA256SUMS` and GitHub's digests). The host trial is no gate of it. The
+version is only the tag's: `composer.json` carries none (the run fails if it does: Composer skips a tag whose
+`composer.json` names another version), and the host trial installs the working copy as `0.0.0`. The releases' notes
+are the changelog. A joint release of several changes is one pull request with them, or their merges in a row: each
+run releases what has gathered on main since the last release, so nothing waits unseen.
+
+**When a run fails or stops.** A red release run is a change that is not released: it says why. Every stop is
+completed by running it again, by the next merge's run, or by the daily run (04:23 UTC), which also covers a merge whose
+CI never started (it runs `./ci.sh` itself then): a draft left behind is made again, a published release is verified
+again, a commit already released releases nothing. One run releases at a time. A published version is never made again
+or replaced; a tag `vX.Y.Z` on another commit without a release (made by hand) is passed, with a warning, for the next
+patch.
+
+**Protection**, once, by an owner (Settings): immutable releases (a published release's tag and files can no longer be
+changed or deleted; the workflow warns while it is off), a tag ruleset for `refs/tags/v*` (no updates, no deletions,
+no bypass) and the `main` ruleset (pull requests only, the `check` job required).
+
+**The release tool's check.** A pull request that changes how a release is made (`bin/release.php`, its tests,
+`.gitattributes`, the release workflows) runs `.github/workflows/release-tool.yml` beside CI: `bin/release.php`'s tests
+(`vendor/bin/phpunit --testsuite release`) and analysis (`vendor/bin/phpstan analyse -c bin/phpstan-release.neon`), and
+a rehearsal on this repository's own history, nothing published: what the merge would release; then a change of the
+lock, CI, the tests and the README releases nothing, and a fix of the code releases the next patch, whose package holds
+only what an installation needs and installs from the zip and from the tag. The package's CI (`./ci.sh`) does not run
+them.
 
 ## License
 

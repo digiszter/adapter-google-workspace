@@ -1,0 +1,107 @@
+# The release tool's own check, only on a pull request that changes how a release is made (bin/release.php, its tests
+# and their configuration, .gitattributes, the release workflow): the package's CI (ci.yml) does not wait on it. bin/release.php's tests and
+# analysis, then a rehearsal of release.yml's decisions on this repository's own history, nothing published: what the
+# merge would release; once that is released, a change of the lock, CI, the tests and the README releases nothing; a
+# fix of the code releases the next patch, and its package (only what an installation needs, the version in its
+# composer.json) installs into an empty Composer project from the zip and from the tag.
+name: release tool
+
+on:
+  pull_request:
+    paths:
+      - .gitattributes
+      - .github/workflows/release.yml
+      - .github/workflows/release-tool.yml
+      - bin/phpstan-release.neon
+      - bin/release.php
+      - phpstan.neon.dist
+      - phpunit.xml.dist
+      - tests/ReleaseTest.php
+
+permissions:
+  contents: read
+
+jobs:
+  release-tool:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      # Composer reads the release repositories through GitHub's API with the run's own token, not anonymously
+      COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+        with:
+          php-version: '8.3'
+          extensions: zip
+          coverage: none
+          tools: composer:v2
+      - run: composer install --no-interaction --no-progress
+      - run: vendor/bin/phpunit --testsuite release
+      - run: vendor/bin/phpstan analyse --no-progress -c bin/phpstan-release.neon
+      - name: a rehearsal on this repository's history
+        run: |
+          git config user.name rehearsal && git config user.email rehearsal@example.org
+          releases="$RUNNER_TEMP/releases.json"
+          gh release list --exclude-drafts --limit 1000 --json tagName,isDraft,isPrerelease > "$releases"
+          plan() { php bin/release.php plan --releases "$releases" --repository "$GITHUB_REPOSITORY" --notes "$RUNNER_TEMP/notes.md" > "$RUNNER_TEMP/plan"; cat "$RUNNER_TEMP/plan"; }
+          get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/plan"; }
+
+          echo '::group::what the merge would release'
+          plan; cat "$RUNNER_TEMP/notes.md"
+          echo '::endgroup::'
+          # taken as released, as its release would be: the tag on it, the release in the list
+          version=$(get version)
+          [ "$(get action)" = release ] || version=$(get base | tr -d v)
+          git tag -f "v$version"
+          jq --arg tag "v$version" '. + [{tagName: $tag, isDraft: false, isPrerelease: false}]' "$releases" > "$releases.new" && mv "$releases.new" "$releases"
+
+          echo '::group::a change of the lock, CI, the tests and the README'
+          echo ' ' >> composer.lock; echo '# rehearsal' >> .github/workflows/ci.yml; echo '// rehearsal' >> tests/RepositoryContentTest.php
+          echo rehearsal >> README.md
+          git commit -qam 'chore(deps): a rehearsal of a change outside the package'
+          plan
+          echo '::endgroup::'
+          [ "$(get action)" = none ] || { echo "::error::a change outside the package would be released"; exit 1; }
+
+          echo '::group::a fix of the code'
+          echo '// rehearsal' >> src/GoogleWorkspaceModule.php
+          git commit -qam 'fix: a rehearsal of a change of the package'
+          plan; cat "$RUNNER_TEMP/notes.md"
+          echo '::endgroup::'
+          next=$(get version)
+          [ "$(get action)" = release ] && [ "$next" = "${version%.*}.$((${version##*.} + 1))" ] \
+            || { echo "::error::a fix of the code would not release the next patch after $version"; exit 1; }
+
+          echo '::group::its package'
+          php bin/release.php build --version "$next" --out "$RUNNER_TEMP/dist"
+          (cd "$RUNNER_TEMP/dist" && sha256sum -c SHA256SUMS)
+          zip="$RUNNER_TEMP/dist/$(get archive)-$next.zip"
+          unzip -Z1 "$zip"
+          echo '::endgroup::'
+          unzip -Z1 "$zip" | grep -qx "$(get archive)-$next/src/GoogleWorkspaceModule.php" || { echo "::error::the code is not in the package"; exit 1; }
+          ! unzip -Z1 "$zip" | grep -E "^$(get archive)-$next/(tests|bin|host-trial|\.github|README\.md|composer\.lock)" \
+            || { echo "::error::a development file is in the package"; exit 1; }
+          [ "$(unzip -p "$zip" "$(get archive)-$next/composer.json" | jq -r .version)" = "$next" ] \
+            || { echo "::error::the package's composer.json does not carry $next"; exit 1; }
+
+          # as release.yml installs it: the zip, and the tag of a git repository
+          git tag "$(get tag)"
+          for source in artifact vcs; do
+            consumer="$RUNNER_TEMP/consumer-$source"
+            mkdir "$consumer"
+            if [ $source = artifact ]; then url="$RUNNER_TEMP/dist"; else url="$PWD"; fi
+            jq -n --arg type $source --arg url "$url" '{repositories: [{type: $type, url: $url},
+              {type: "vcs", url: "https://github.com/digiszter/module-api"}], "minimum-stability": "stable"}' > "$consumer/composer.json"
+            (cd "$consumer" && composer require "$(get package):$next" --no-interaction --no-progress \
+              && MODULE="$(get module)" php -r 'require "vendor/autoload.php"; exit(class_exists(getenv("MODULE")) ? 0 : 1);') \
+              || { echo "::error::the package does not install from its $source"; exit 1; }
+          done
+          echo "the rehearsal passed: v$version, nothing for a change outside the package, v$next for a fix of the code"

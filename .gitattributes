@@ -1,0 +1,16 @@
+# Only what an installation needs goes into the package (git archive, the release zip and Composer's dist): the
+# development files stay in the repository. What is left is the package's content: a change of it is released
+# (bin/release.php), so is a change of this file or of bin/release.php (how the package is built), not of the rest here.
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/CHANGELOG.md export-ignore
+/bin export-ignore
+/ci.sh export-ignore
+/composer.lock export-ignore
+/host-trial export-ignore
+/phpstan.neon.dist export-ignore
+/phpunit.xml.dist export-ignore
+/README.md export-ignore
+/renovate.json export-ignore
+/tests export-ignore
