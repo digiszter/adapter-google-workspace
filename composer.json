@@ -15,7 +15,7 @@
         "school-os/module-api": "^2.3"
     },
     "require-dev": {
-        "guzzlehttp/psr7": "^2.7",
+        "guzzlehttp/psr7": "^3.0",
         "phpstan/phpstan": "^2.1",
         "phpunit/phpunit": "^11.0",
         "school-os/module-testkit": "^2.3"
