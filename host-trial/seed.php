@@ -1,5 +1,6 @@
 <?php
-// The trial's sample data: in the host's disposable database a room and three bookings (the first two shown at the
+// The trial's sample data: in the developer host's synthetic database a room of its own (a number the sample school's
+// rooms do not have, so a title naming it names no other room) and three bookings (the first two shown at the
 // porter's desk, tomorrow and the day after; the third not), and in the sample calendar the built-in writer's events (the
 // first booking's, and one of a booking long gone) and a person's own event. With `clean`, only the removal.
 // Usage: php host-trial/seed.php [clean]   (run in the host directory, with MOCK_ADDRESS)
@@ -11,16 +12,16 @@ use Digiszter\Core\Database\Db;
 use Digiszter\Core\Time\Dates;
 
 $db = Db::fromConfig();
-$db->execute("DELETE f FROM teremfoglalasok f JOIN termek t ON t.teremid = f.teremid WHERE t.nev = 'Sample room 101'");
-$db->execute("DELETE FROM termek WHERE nev = 'Sample room 101'");
+$db->execute("DELETE f FROM teremfoglalasok f JOIN termek t ON t.teremid = f.teremid WHERE t.nev = 'Sample room 909'");
+$db->execute("DELETE FROM termek WHERE nev = 'Sample room 909'");
 $db->execute("DELETE FROM calendar_sync_state WHERE instance = 'porter'");
 $db->execute("DELETE FROM utemezett_feladatok WHERE nev = 'naptarszinkron'");
 if (($argv[1] ?? '') === 'clean') {
     echo "  cleaned\n";
     exit(0);
 }
-$db->execute("INSERT INTO termek (nev, szam, aktiv, tipus) VALUES ('Sample room 101', '101', 1, 'terem')");
-$room = (int) $db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 101'")['teremid'];
+$db->execute("INSERT INTO termek (nev, szam, aktiv, tipus) VALUES ('Sample room 909', '909', 1, 'terem')");
+$room = (int) $db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 909'")['teremid'];
 $user = (int) ($db->fetch('SELECT MIN(felhasznaloid) AS id FROM digiszter_felhasznalok')['id'] ?? 1);
 $day = static fn (int $days): string => (new DateTimeImmutable('now', Dates::zone()))->modify("+$days days")->format('Y-m-d');
 $ids = [];

@@ -60,7 +60,7 @@ $labelRound = static function () use ($db, $state): void {
 
 switch ($argv[1] ?? '') {
     case 'seed':
-        $room = (int) ($db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 101'")['teremid'] ?? 0);
+        $room = (int) ($db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 909'")['teremid'] ?? 0);
         $user = (int) ($db->fetch('SELECT MIN(felhasznaloid) AS id FROM digiszter_felhasznalok')['id'] ?? 1);
         $db->execute('INSERT INTO foglalas_cimkek (nev, google_naptar, aktiv, iras) VALUES (?, ?, 1, 1)', [LABEL, LABEL_CALENDAR]);
         $label = (int) $db->fetch('SELECT cimkeid FROM foglalas_cimkek WHERE nev = ?', [LABEL])['cimkeid'];
@@ -137,7 +137,7 @@ switch ($argv[1] ?? '') {
     case 'linked':
         // a booking bound to an event made in the calendar (as an import binds them): first seen with a fingerprint not its own
         $s = $state();
-        $room = (int) ($db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 101'")['teremid'] ?? 0);
+        $room = (int) ($db->fetch("SELECT teremid FROM termek WHERE nev = 'Sample room 909'")['teremid'] ?? 0);
         $user = (int) ($db->fetch('SELECT MIN(felhasznaloid) AS id FROM digiszter_felhasznalok')['id'] ?? 1);
         $db->execute("INSERT INTO teremfoglalasok (teremid, datum, kezdes, vege, cim, felhasznaloid, allapot, cimkeid, megjegyzes, letrehozva)
             VALUES (?, ?, '16:00', '17:00', 'Sample linked', ?, 'jovahagyva', ?, ?, UNIX_TIMESTAMP())", [$room, $day(2), $user, $s['label'], 'With @'.GUEST]);
@@ -166,7 +166,7 @@ switch ($argv[1] ?? '') {
     case 'watched':
         // made in the calendar by hand, naming the sample room: the watcher brings it in (in the importer's name), the rest is listed
         $s = $state();
-        $made = trial_call('POST', 'calendars/'.rawurlencode(LABEL_CALENDAR).'/events', ['id' => WATCHED, 'summary' => '101. Made in the calendar',
+        $made = trial_call('POST', 'calendars/'.rawurlencode(LABEL_CALENDAR).'/events', ['id' => WATCHED, 'summary' => '909. Made in the calendar',
             'start' => $at($day(3), '09:00'), 'end' => $at($day(3), '10:00')]);
         file_put_contents(trial_shared().'/calls.log', '');
         passthru('php bin/utemezo.php --futtat cimkenaptar-figyelo', $code);
