@@ -197,7 +197,8 @@ ones too. The pin is a fast release while School OS has no stable one.
 
 **Releases.** `.github/workflows/release.yml` releases every change of the package content merged to `main`; the
 version follows the Conventional Commits since the last release (`type!:` breaks, `feat:` adds, anything else
-fixes). Repository settings expected by the workflow: immutable releases, a tag ruleset for `refs/tags/v*` and a `main`
+fixes). A release's tag and name are `X.Y.Z`, without a `v`; the earlier releases' `vX.Y.Z` tags stay and count as
+releases. Repository settings expected by the workflow: immutable releases, a tag ruleset for `refs/tags/*` and a `main`
 ruleset requiring the `check` job. Preview:
 
 ```sh

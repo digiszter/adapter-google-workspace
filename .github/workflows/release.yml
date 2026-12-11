@@ -8,13 +8,13 @@
 # last published release's decides whether, the Conventional Commits since (merges too) decide the version. Before
 # anything is published: the zip (the version only in its composer.json) and SHA256SUMS, installed into an empty
 # Composer project from the zip and from the tag of a git repository (as the installations take it), then a draft
-# release with both, read back and compared. Only then is it published, which makes the tag vX.Y.Z on the commit
-# (immutable releases lock the tag and the files). A published release is verified (its tag, its files against
-# SHA256SUMS and GitHub's digests), also on a rerun.
+# release with both, read back and compared. Only then is it published, which makes the tag X.Y.Z, without a v, on the
+# commit (immutable releases lock the tag and the files); the earlier releases' vX.Y.Z tags count as releases too. A
+# published release is verified (its tag, its files against SHA256SUMS and GitHub's digests), also on a rerun.
 # Every stop is recovered by a rerun or the next run: a draft is made again, a published release verified again. A
 # published version is never made again: a commit already released releases nothing, a tag of another commit is passed.
-# bin/release.php is the module template's (digiszter/module-template), unchanged; its tests and a rehearsal on this
-# repository's history run in release-tool.yml.
+# bin/release.php is the module template's (digiszter/module-template), its tags without a v; its tests and a rehearsal
+# on this repository's history run in release-tool.yml.
 name: release
 
 on:

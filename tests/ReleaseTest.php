@@ -67,10 +67,28 @@ final class ReleaseTest extends TestCase
         $this->assertFileDoesNotExist("phar://$zip/trips-0.1.0/README.md");
     }
 
+    public function testTheNewTagHasNoVAndTheEarlierReleasesTaggedWithAVAreTheBaseline(): void
+    {
+        $this->git('tag', 'v0.3.3');   // the earlier releases' form
+        $this->write(['src/Trips.php' => "<?php\n// fixed\n"]);
+        $this->commit('fix: the trips list');
+        $plan = $this->plan(['v0.3.2', 'v0.3.3']);
+        $this->assertSame(['action' => 'release', 'version' => '0.3.4', 'tag' => '0.3.4', 'verify' => '0.3.4', 'base' => 'v0.3.3', 'level' => 'fix'],
+            $this->only($plan, 'action', 'version', 'tag', 'verify', 'base', 'level'), 'no "first release" again');
+        $this->assertStringNotContainsString('The first release', $plan['notes']);
+
+        $this->release('0.3.4');
+        $this->assertSame(['action' => 'none', 'base' => '0.3.4', 'verify' => '0.3.4'], $this->only($this->plan(['v0.3.3', '0.3.4']), 'action', 'base', 'verify'),
+            'the highest release of either form is the last one');
+        $this->write(['src/Day.php' => "<?php\n"]);
+        $this->commit('feat: a day view');
+        $this->assertSame(['version' => '0.3.5', 'tag' => '0.3.5', 'base' => '0.3.4'], $this->only($this->plan(['v0.3.3', '0.3.4']), 'version', 'tag', 'base'));
+    }
+
     public function testWhatTheInstallationDoesNotGetIsNotReleased(): void
     {
         $this->release('0.1.0');
-        $this->assertSame(['action' => 'none', 'verify' => 'v0.1.0'], $this->only($this->plan(), 'action', 'verify'),
+        $this->assertSame(['action' => 'none', 'verify' => '0.1.0'], $this->only($this->plan(), 'action', 'verify'),
             'the released commit itself: its release is verified');
 
         $this->write(['composer.lock' => "{\"content-hash\": \"2\"}\n"]);
@@ -98,7 +116,7 @@ final class ReleaseTest extends TestCase
         $this->write(['src/Day.php' => "<?php\n// a day\n"]);
         $this->commit('feat(trips): a day view');
         $plan = $this->plan();
-        $this->assertSame(['action' => 'release', 'version' => '0.1.1', 'level' => 'feature', 'base' => 'v0.1.0'],
+        $this->assertSame(['action' => 'release', 'version' => '0.1.1', 'level' => 'feature', 'base' => '0.1.0'],
             $this->only($plan, 'action', 'version', 'level', 'base'), 'on 0.x an addition is a patch');
         $this->assertStringContainsString('- fix: the trips list (', $plan['notes']);
         $this->assertStringContainsString('- feat(trips): a day view (', $plan['notes']);
@@ -112,7 +130,7 @@ final class ReleaseTest extends TestCase
         $this->release('0.2.0');
         $this->write(['src/Other.php' => "<?php\n"]);
         $this->commit('Some words without a type');
-        $plan = $this->plan(['v0.2.0']);
+        $plan = $this->plan(['0.2.0']);
         $this->assertSame('0.2.1', $plan['out']['version']);
         $this->assertStringContainsString('is no Conventional Commits subject: taken as a fix', $plan['err']);
     }
@@ -122,24 +140,24 @@ final class ReleaseTest extends TestCase
         $this->release('1.0.0');
         $this->write(['src/Trips.php' => "<?php\n// fixed\n"]);
         $this->commit('fix: a fix');
-        $this->assertSame('1.0.1', $this->plan(['v1.0.0'])['out']['version']);
+        $this->assertSame('1.0.1', $this->plan(['1.0.0'])['out']['version']);
         $this->write(['src/Day.php' => "<?php\n"]);
         $this->commit('feat: a day');
-        $this->assertSame('1.1.0', $this->plan(['v1.0.0'])['out']['version']);
+        $this->assertSame('1.1.0', $this->plan(['1.0.0'])['out']['version']);
         $this->write(['src/Year.php' => "<?php\n"]);
         $this->commit("fix: a year\n\nBREAKING CHANGE: the year replaces the day");
-        $this->assertSame('2.0.0', $this->plan(['v1.0.0'])['out']['version'], 'a BREAKING CHANGE footer');
+        $this->assertSame('2.0.0', $this->plan(['1.0.0'])['out']['version'], 'a BREAKING CHANGE footer');
 
         $this->release('2.0.0');
         $this->write(['composer.json' => $this->composer(['require' => ['php' => '>=8.3', 'school-os/module-api' => '^2.3']])]);
         $this->commit('chore: the module API 2.3');
-        $plan = $this->plan(['v1.0.0', 'v2.0.0']);
+        $plan = $this->plan(['1.0.0', '2.0.0']);
         $this->assertSame('2.1.0', $plan['out']['version'], 'a changed requirement adds');
         $this->assertStringContainsString('- It requires `php >=8.3`, `school-os/module-api ^2.3`.', $plan['notes']);
 
         $this->write(['database/migrations/202702010900_drop_notes.sql' => "-- destructive: the notes' old column is dropped\nALTER TABLE trips DROP note;\n"]);
         $this->commit('fix: an old column');
-        $plan = $this->plan(['v1.0.0', 'v2.0.0']);
+        $plan = $this->plan(['1.0.0', '2.0.0']);
         $this->assertSame('3.0.0', $plan['out']['version'], 'a destructive migration breaks, whatever the commit says');
         $this->assertStringContainsString("`202702010900_drop_notes.sql` (destructive: the notes' old column is dropped)", $plan['notes']);
     }
@@ -171,15 +189,15 @@ final class ReleaseTest extends TestCase
             ["Merge pull request #12 from acme/rename\n\nfeat: a day view", '7.1.0'],
             ["Merge branch 'rename'", '7.0.1'],
         ] as $i => [$message, $version]) {
-            $this->git('checkout', '-q', '-b', "change-$i", 'v7.0.0');
+            $this->git('checkout', '-q', '-b', "change-$i", '7.0.0');
             $this->write(['src/Trips.php' => "<?php\n// fixed $i\n"]);
             $this->commit('fix: the trips list');
             $this->git('checkout', '-q', 'main');
-            $this->git('reset', '-q', '--hard', 'v7.0.0');
+            $this->git('reset', '-q', '--hard', '7.0.0');
             $this->write(['README.md' => "# trips $i\n"]);
             $this->commit('docs: the readme');   // main moved on: a real merge
             $this->git('merge', '-q', '--no-ff', '-m', $message, "change-$i");
-            $plan = $this->plan(['v7.0.0']);
+            $plan = $this->plan(['7.0.0']);
             $this->assertSame($version, $plan['out']['version'], $message);
             $this->assertStringNotContainsString('no Conventional Commits subject', $plan['err'], 'a merge without a type is its commits');
             $this->assertStringContainsString('- fix: the trips list (', $plan['notes']);
@@ -193,30 +211,30 @@ final class ReleaseTest extends TestCase
         $this->write(['src/Trips.php' => "<?php\n// 2\n"]);
         $this->commit('fix: two');
         $second = $this->head();
-        $this->git('tag', 'v0.1.1', $first);   // a tag without a release, on another commit
-        $plan = $this->plan(['v0.1.0']);
+        $this->git('tag', 'v0.1.1', $first);   // a tag without a release, on another commit, of the earlier form
+        $plan = $this->plan(['0.1.0']);
         $this->assertSame('0.1.2', $plan['out']['version']);
-        $this->assertStringContainsString('v0.1.1 is skipped', $plan['err']);
+        $this->assertStringContainsString('0.1.1 is skipped', $plan['err']);
 
-        $this->git('tag', 'v0.1.2', $second);   // a stopped run's tag on this commit: used as it is
-        $this->assertSame('0.1.2', $this->plan(['v0.1.0'])['out']['version']);
+        $this->git('tag', '0.1.2', $second);   // a stopped run's tag on this commit: used as it is
+        $this->assertSame('0.1.2', $this->plan(['0.1.0'])['out']['version']);
 
         $this->write(['src/Trips.php' => "<?php\n// 3\n"]);
         $this->commit('fix: three');
         $this->release('0.1.3');
-        $this->assertSame(['action' => 'none', 'verify' => ''], $this->only($this->plan(['v0.1.0', 'v0.1.3'], ['--sha', $second]), 'action', 'verify'),
+        $this->assertSame(['action' => 'none', 'verify' => ''], $this->only($this->plan(['0.1.0', '0.1.3'], ['--sha', $second]), 'action', 'verify'),
             'a commit that is in a later release already (a late or repeated run)');
-        $this->assertSame(['action' => 'none', 'verify' => ''], $this->only($this->plan(['v0.1.0', 'v0.1.3'], ['--sha', $first]), 'action', 'verify'));
+        $this->assertSame(['action' => 'none', 'verify' => ''], $this->only($this->plan(['0.1.0', '0.1.3'], ['--sha', $first]), 'action', 'verify'));
     }
 
     public function testRaiseLeavesZeroOnlyWhenAsked(): void
     {
         $this->release('0.3.4');
-        $this->assertSame('none', $this->plan(['v0.3.4'])['out']['action']);
-        $plan = $this->plan(['v0.3.4'], ['--raise', 'minor']);
+        $this->assertSame('none', $this->plan(['0.3.4'])['out']['action']);
+        $plan = $this->plan(['0.3.4'], ['--raise', 'minor']);
         $this->assertSame('0.4.0', $plan['out']['version']);
         $this->assertStringContainsString('released as asked (minor)', $plan['notes']);
-        $this->assertSame('1.0.0', $this->plan(['v0.3.4'], ['--raise', 'major'])['out']['version']);
+        $this->assertSame('1.0.0', $this->plan(['0.3.4'], ['--raise', 'major'])['out']['version']);
     }
 
     public function testItRefusesAVersionInComposerJsonAndAnUninitializedCopyOfTheTemplate(): void
@@ -262,10 +280,10 @@ final class ReleaseTest extends TestCase
         $this->git('commit', '-q', '-m', $message);
     }
 
-    /** a published release of HEAD: its tag */
+    /** a published release of HEAD: its tag, X.Y.Z */
     private function release(string $version): void
     {
-        $this->git('tag', "v$version");
+        $this->git('tag', $version);
     }
 
     private function head(): string
@@ -281,7 +299,7 @@ final class ReleaseTest extends TestCase
     }
 
     /**
-     * The plan of HEAD with these published releases (default: every v* tag).
+     * The plan of HEAD with these published releases (default: every tag).
      *
      * @param list<string>|null $released
      * @param list<string> $more
@@ -291,7 +309,7 @@ final class ReleaseTest extends TestCase
     private function plan(?array $released = null, array $more = []): array
     {
         if ($released === null) {
-            $released = array_values(array_filter(explode("\n", $this->exec(['git', 'tag', '--list', 'v*'])['out'])));
+            $released = array_values(array_filter(explode("\n", $this->exec(['git', 'tag', '--list'])['out'])));
         }
         $releases = "$this->repo/.git/releases.json";
         file_put_contents($releases, json_encode(array_map(
