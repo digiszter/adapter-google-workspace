@@ -7,8 +7,8 @@
 //   php bin/release.php build --version X.Y.Z --out DIR [--sha REV]
 //
 // plan    Whether REV (default HEAD) needs a release, and which version. FILE is the repository's releases
-//         (`gh release list --json tagName,isDraft,isPrerelease`); the last published one (the highest vX.Y.Z that is
-//         neither a draft nor a pre-release) is the baseline. The package's content at REV (every file `git archive`
+//         (`gh release list --json tagName,isDraft,isPrerelease`); the last published one (the highest X.Y.Z or, as the
+//         earlier releases are tagged, vX.Y.Z that is neither a draft nor a pre-release) is the baseline. The package's content at REV (every file `git archive`
 //         puts in the package by .gitattributes, composer.json without what Composer ignores in an installed
 //         package, and the build's own inputs: .gitattributes and this file) is compared with the baseline's: the
 //         same content needs no release, a different one does. The version is the baseline's raised by the largest
@@ -18,8 +18,8 @@
 //         least by what the content itself shows (a new migration marked `-- destructive:` breaks, a changed `require`
 //         adds), at least by --raise. 1.0.0 and above: breaks → major, adds → minor, fixes → patch. 0.x: breaks →
 //         0.(y+1).0, anything else → 0.y.(z+1) (Composer's ^0.y stops at the next minor); --raise minor makes the
-//         next 0.y, only --raise major leaves 0.x (1.0.0). The first release is 0.1.0. A tag of the version on another
-//         commit is skipped (the next patch), one on REV is reused. Prints key=value lines (for GITHUB_OUTPUT; the
+//         next 0.y, only --raise major leaves 0.x (1.0.0). The first release is 0.1.0. The new tag is X.Y.Z, without a v. A tag of the
+//         version on another commit, either form, is skipped (the next patch), one on REV is reused. Prints key=value lines (for GITHUB_OUTPUT; the
 //         rest goes to stderr) and writes the release notes to --notes.
 // build   The package of REV as version X.Y.Z in DIR: `<name>-X.Y.Z.zip` (git archive of REV, its composer.json carrying
 //         the version, the files' times REV's) and SHA256SUMS; the same bytes for the same commit and version.
@@ -213,7 +213,7 @@ function plan(array $options): void
     $published = [];
     foreach ($releases as $release) {
         $tag = is_array($release) && is_string($release['tagName'] ?? null) ? $release['tagName'] : '';
-        if (preg_match('/^v(\d+)\.(\d+)\.(\d+)$/', $tag, $m) === 1 && ($release['isDraft'] ?? false) !== true
+        if (preg_match('/^v?(\d+)\.(\d+)\.(\d+)$/', $tag, $m) === 1 && ($release['isDraft'] ?? false) !== true
             && ($release['isPrerelease'] ?? false) !== true) {
             $published[$tag] = [(int) $m[1], (int) $m[2], (int) $m[3]];
         }
@@ -306,8 +306,11 @@ function plan(array $options): void
         $published[$base][0] === 0 && $raise === 2 => raised($published[$base], 3),
         default => raised($published[$base], $level),
     };
-    while (($tagged = commitOf("refs/tags/v$version")) !== null && $tagged !== $sha) {
-        fwrite(STDERR, "::warning::the tag v$version is on $tagged, not on $sha, and has no release: v$version is skipped\n");
+    // the version is taken by a tag of either form on another commit (the earlier releases' tags have a v)
+    $taken = static fn (string $version): ?string => array_values(array_filter([commitOf("refs/tags/$version"),
+        commitOf("refs/tags/v$version")], static fn (?string $tagged): bool => $tagged !== null && $tagged !== $sha))[0] ?? null;
+    while (($tagged = $taken($version)) !== null) {
+        fwrite(STDERR, "::warning::the version $version is tagged on $tagged, not on $sha, and has no release: $version is skipped\n");
         $version = raised(parsed($version), 1);
     }
     if ($base === null) {
@@ -324,9 +327,9 @@ function plan(array $options): void
     if (isset($options['notes'])) {
         file_put_contents($options['notes'], implode("\n", $lines)."\n");
     }
-    emit($out + ['action' => 'release', 'version' => $version, 'tag' => "v$version", 'base' => (string) $base,
-        'level' => $base === null ? 'first' : LEVELS[$level], 'verify' => "v$version"]);
-    fwrite(STDERR, "release v$version (".($base === null ? 'the first release' : LEVELS[$level]." after $base")
+    emit($out + ['action' => 'release', 'version' => $version, 'tag' => $version, 'base' => (string) $base,
+        'level' => $base === null ? 'first' : LEVELS[$level], 'verify' => $version]);
+    fwrite(STDERR, "release $version (".($base === null ? 'the first release' : LEVELS[$level]." after $base")
         .'; the package changed in '.count($changed)." files)\n");
 }
 
@@ -373,7 +376,7 @@ function build(array $options): void
     $tree = trim(git(['write-tree'], env: $env));
     @unlink($index);
     $date = trim(git(['log', '-1', '--format=%ct +0000', $sha]));
-    $commit = trim(git(['commit-tree', $tree, '-p', $sha, '-m', "v$version"], env: ['GIT_AUTHOR_NAME' => 'release',
+    $commit = trim(git(['commit-tree', $tree, '-p', $sha, '-m', $version], env: ['GIT_AUTHOR_NAME' => 'release',
         'GIT_AUTHOR_EMAIL' => 'release@example.org', 'GIT_AUTHOR_DATE' => $date, 'GIT_COMMITTER_NAME' => 'release',
         'GIT_COMMITTER_EMAIL' => 'release@example.org', 'GIT_COMMITTER_DATE' => $date]));
 

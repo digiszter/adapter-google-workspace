@@ -57,11 +57,12 @@ jobs:
           echo '::group::what the merge would release'
           plan; cat "$RUNNER_TEMP/notes.md"
           echo '::endgroup::'
-          # taken as released, as its release would be: the tag on it, the release in the list
+          # taken as released, as its release would be: the tag on it (X.Y.Z, without a v), the release in the list
           version=$(get version)
-          [ "$(get action)" = release ] || version=$(get base | tr -d v)
-          git tag -f "v$version"
-          jq --arg tag "v$version" '. + [{tagName: $tag, isDraft: false, isPrerelease: false}]' "$releases" > "$releases.new" && mv "$releases.new" "$releases"
+          [ "$(get action)" = release ] || version=$(get base | sed 's/^v//')
+          [ "$(get action)" != release ] || [ "$(get tag)" = "$version" ] || { echo "::error::the new tag is not $version"; exit 1; }
+          git tag -f "$version"
+          jq --arg tag "$version" '. + [{tagName: $tag, isDraft: false, isPrerelease: false}]' "$releases" > "$releases.new" && mv "$releases.new" "$releases"
 
           echo '::group::a change of the lock, CI, the tests and the README'
           echo ' ' >> composer.lock; echo '# rehearsal' >> .github/workflows/ci.yml; echo '// rehearsal' >> tests/RepositoryContentTest.php
@@ -104,4 +105,4 @@ jobs:
               && MODULE="$(get module)" php -r 'require "vendor/autoload.php"; exit(class_exists(getenv("MODULE")) ? 0 : 1);') \
               || { echo "::error::the package does not install from its $source"; exit 1; }
           done
-          echo "the rehearsal passed: v$version, nothing for a change outside the package, v$next for a fix of the code"
+          echo "the rehearsal passed: $version, nothing for a change outside the package, $next for a fix of the code"
