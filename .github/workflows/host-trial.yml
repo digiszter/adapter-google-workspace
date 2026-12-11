@@ -1,26 +1,32 @@
 # The package's host trials (bin/host-integration.sh for the calendar, bin/host-integration-directory.sh for the
-# directory) in the School OS host pinned by .github/host-artifact, against the sample Google APIs and their token
-# endpoints over TLS on a private address: the host artifact is downloaded from the host repository's Actions artifacts
-# and checked against the pin before anything in it is unpacked or run (bin/fetch-host.sh); no checkout of the host
-# repository. Apart from the package's own CI (ci.yml: its tests, PHPStan and the module boundary, on the released
-# module API and test kit).
+# directory) in the School OS developer host: the released School OS development image that dev/host.lock pins by
+# digest, started by bin/dev up with this checkout attached, as on a developer's machine; the sample Google APIs and
+# their token endpoints run in the host over TLS on its private address. The image is public: it is pulled anonymously
+# (no login, secret or package permission, no access to School OS's source). Apart from the package's own CI (ci.yml:
+# its tests, PHPStan and the module boundary, on the released module API and test kit, without a host).
 #
 # Impact-based, with one of four results (bin/host-trial-plan.sh; the check run "Host trial result"): passed, failed,
-# skipped (only the documentation or another workflow changed, or a trial of the same content on the same pinned host
-# passed before: that run is named; a skip is no pass) or not available (no host to run on: the reason and its fix are
-# named). Never a gate: neither a merge nor a release waits for it, and a newer host never turns it red: the pin is
-# moved on purpose. A pinned archive with another digest fails it.
-#
-# The host artifact is read with short-lived tokens of a read-only GitHub App (variable SOS_READ_APP_ID, secret
-# SOS_READ_APP_PRIVATE_KEY) installed on the host repository with `Actions: Read-only`; the host repository is not named
-# here: it is the repository among the App's installations that holds the pinned artifact. A host artifact is kept for
-# 90 days: move the pin before (bin/fetch-host.sh pin; its host.json says whether a full run of the host tested it).
+# skipped (only the documentation or another workflow changed, or a trial of the same content on the same pinned
+# School OS passed before: that run is named; a skip is no pass) or not available (no host to run on, e.g. no School OS
+# release with the module API the package requires yet: the reason and its fix are named). It runs on the package's own
+# changes, and once a week on the newest School OS release (the repository variable SCHOOL_OS_CHANNEL: stable by
+# default, or fast) when that is newer than the pinned one: a new release is tried before it is pinned
+# (tools/school_os.py pin, in a pull request). By hand (workflow_dispatch), on the pin or on a release given. Never a
+# gate: neither a merge nor a release waits for it, and a newer School OS never turns it red.
 name: Host trial
 
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: '41 6 * * 1'
+  workflow_dispatch:
+    inputs:
+      release:
+        description: 'A School OS release to try instead of the pin: a version, stable (the newest stable) or fast (the newest); empty: the pin'
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -29,61 +35,31 @@ jobs:
   # whether the trial runs, on which host, or why not (bin/host-trial-plan.sh): run, skipped or not available
   plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: read
       checks: read
-      packages: read
     outputs:
       state: ${{ steps.plan.outputs.state }}
-      source: ${{ steps.plan.outputs.source }}
       reason: ${{ steps.plan.outputs.reason }}
       host: ${{ steps.plan.outputs.host }}
-      repository: ${{ steps.artifact.outputs.repository }}
+      image: ${{ steps.plan.outputs.image }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      # the pinned host artifact, among the read-only App's installations: the repository that holds it is the host
-      - id: artifact
-        if: vars.SOS_READ_APP_ID != ''
-        timeout-minutes: 3
-        env:
-          APP_ID: ${{ vars.SOS_READ_APP_ID }}
-          APP_KEY: ${{ secrets.SOS_READ_APP_PRIVATE_KEY }}
-        run: |
-          line="$(grep -svE '^\s*(#|$)' .github/host-artifact || :)"
-          [[ "$line" =~ ^[0-9a-f]{64}\ \ (school-os-host-[0-9a-f]{40})\.tar\.gz$ ]] || exit 0
-          artifact="${BASH_REMATCH[1]}"
-          b64() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
-          now=$(date +%s)
-          unsigned="$(printf '{"alg":"RS256","typ":"JWT"}' | b64).$(printf '{"iat":%d,"exp":%d,"iss":"%s"}' $((now - 60)) $((now + 540)) "$APP_ID" | b64)"
-          jwt="$unsigned.$(printf '%s' "$unsigned" | openssl dgst -sha256 -sign <(printf '%s\n' "$APP_KEY") -binary | b64)"
-          api() { curl -fsS -H 'Accept: application/vnd.github+json' -H "Authorization: Bearer $1" "${@:2}"; }
-          for installation in $(api "$jwt" "$GITHUB_API_URL/app/installations?per_page=100" | jq -r '.[].id'); do
-            token="$(api "$jwt" -X POST -d '{"permissions":{"actions":"read"}}' \
-              "$GITHUB_API_URL/app/installations/$installation/access_tokens" | jq -r .token)"
-            echo "::add-mask::$token"
-            for repository in $(api "$token" "$GITHUB_API_URL/installation/repositories?per_page=100" | jq -r '.repositories[].full_name'); do
-              have="$(api "$token" "$GITHUB_API_URL/repos/$repository/actions/artifacts?name=$artifact&per_page=100" \
-                | jq '[.artifacts[] | select(.expired | not)] | length')"
-              if [ "$have" != 0 ]; then
-                { echo found=yes; echo "repository=$repository"; } >> "$GITHUB_OUTPUT"
-                exit 0
-              fi
-            done
-          done
-          echo found=no >> "$GITHUB_OUTPUT"
+      # the pinned image (or the release asked for) comes down here: its module API against the package's requirement
+      # decides "not available"
       - id: plan
-        timeout-minutes: 2
+        timeout-minutes: 8
         env:
           GH_TOKEN: ${{ github.token }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          IMAGE_TRIAL: '0'
-          HAVE_APP: ${{ vars.SOS_READ_APP_ID != '' && '1' || '0' }}
-          ARTIFACT_FOUND: ${{ steps.artifact.outputs.found }}
+          RELEASE: ${{ github.event_name == 'schedule' && (vars.SCHOOL_OS_CHANNEL || 'stable') || inputs.release }}
+          SCHEDULED: ${{ github.event_name == 'schedule' && '1' || '0' }}
+          ALWAYS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
         run: bin/host-trial-plan.sh plan
 
   host:
@@ -91,97 +67,36 @@ jobs:
     if: needs.plan.outputs.state == 'run'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    permissions:
+      contents: read
     env:
-      DIGISZTER_ETC: ${{ github.workspace }}/.host-etc
-      DIGISZTER_DISPOSABLE_DB: '1'
-      # the host repository (owner/name) the plan job found: the App token is asked for it alone
-      SCHOOL_OS_HOST_REPOSITORY: ${{ needs.plan.outputs.repository }}
-      MOCK_ADDRESS: 10.200.0.1:8443
-      MOCK_SHARED: ${{ github.workspace }}/.host-mock
-      MOCK_DIRECTORY_ADDRESS: 10.200.0.1:8444
-      MOCK_DIRECTORY_SHARED: ${{ github.workspace }}/.host-mock-directory
+      # no scheduled jobs of the host's own beside the trial's
+      DEV_HOST_SCHEDULER: '0'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          path: package
           persist-credentials: false
-      - id: host
-        run: |
-          [[ "$SCHOOL_OS_HOST_REPOSITORY" =~ ^([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)$ ]] || { echo 'SCHOOL_OS_HOST_REPOSITORY: owner/name'; exit 1; }
-          { echo "owner=${BASH_REMATCH[1]}"; echo "name=${BASH_REMATCH[2]}"; } >> "$GITHUB_OUTPUT"
-      - uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        id: token
-        with:
-          app-id: ${{ vars.SOS_READ_APP_ID }}
-          private-key: ${{ secrets.SOS_READ_APP_PRIVATE_KEY }}
-          owner: ${{ steps.host.outputs.owner }}
-          repositories: ${{ steps.host.outputs.name }}
-          permission-actions: read
-      - name: The pinned host
+      # the image the plan chose (the pin, or the release tried), in this checkout's dev/host.lock only
+      - name: The School OS release
         env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-        run: package/bin/fetch-host.sh get package/.github/host-artifact host
-      # the host's sample settings, pointed at the runner's database
-      - name: The host's settings
-        working-directory: host
-        run: |
-          mkdir -p "$DIGISZTER_ETC/naplok" "$DIGISZTER_ETC/mentes" "$DIGISZTER_ETC/secrets"
-          printf 'digiszter:\n  db_host: 127.0.0.1\n' > "$DIGISZTER_ETC/ci.yaml"
-          cp docker/secrets/* "$DIGISZTER_ETC/secrets/" && chmod 0600 "$DIGISZTER_ETC"/secrets/*
-          echo "DIGISZTER_CONFIG=$PWD/docker/config.yaml:$DIGISZTER_ETC/ci.yaml" >> "$GITHUB_ENV"
-          echo "DIGISZTER_SECRETS_DIR=$DIGISZTER_ETC/secrets" >> "$GITHUB_ENV"
-      - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
-        with:
-          php-version: '8.3'
-          extensions: pdo_mysql, zip, mbstring, gd
-          coverage: none
-          tools: composer:v2
-      - name: MySQL 8.0 with the host's schema, and the mail catcher
-        run: |
-          docker run -d --name db -p 3306:3306 \
-            -e MYSQL_ROOT_PASSWORD=root -e MYSQL_DATABASE=digiszter \
-            -e MYSQL_USER=digiszter -e MYSQL_PASSWORD=digiszter \
-            -v "$PWD/host/database/schema:/docker-entrypoint-initdb.d:ro" --tmpfs /var/lib/mysql \
-            mysql:8.0 \
-            --sql-mode=ONLY_FULL_GROUP_BY,STRICT_TRANS_TABLES,NO_ZERO_IN_DATE,NO_ZERO_DATE,ERROR_FOR_DIVISION_BY_ZERO,NO_ENGINE_SUBSTITUTION
-          docker run -d --name mailpit -p 1025:1025 -e MP_SMTP_AUTH_ACCEPT_ANY=true -e MP_SMTP_AUTH_ALLOW_INSECURE=true axllent/mailpit:v1.21
-          echo "127.0.0.1 mailpit" | sudo tee -a /etc/hosts
-      # the public packages of the host's lock, read with the workflow's own token (only for GitHub's rate limit)
-      - name: The host's dependencies
-        working-directory: host
-        env:
-          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
-        run: composer install --no-interaction --no-progress
-      - name: MySQL ready
-        run: |
-          for _ in $(seq 1 90); do
-            docker logs db 2>&1 | grep -q "port: 3306  MySQL Community Server" && exit 0
-            sleep 2
-          done
-          echo "MySQL did not start" && docker logs db && exit 1
-      # School OS never calls a loopback address: the sample calendar gets a private one
-      - name: The sample Google Calendar API
-        run: |
-          sudo ip addr add "${MOCK_ADDRESS%:*}/32" dev lo
-          mkdir -p "$MOCK_SHARED"
-          nohup php package/host-trial/mock-server.php package host "$MOCK_SHARED" "${MOCK_ADDRESS%:*}" "${MOCK_ADDRESS#*:}" > "$RUNNER_TEMP/mock.log" 2>&1 &
-          for _ in $(seq 50); do [ -e "$MOCK_SHARED/ready" ] && exit 0; sleep 0.2; done
-          cat "$RUNNER_TEMP/mock.log"; exit 1
+          IMAGE: ${{ needs.plan.outputs.image }}
+          HOST: ${{ needs.plan.outputs.host }}
+        run: printf '# %s\n%s\n' "$HOST" "$IMAGE" > dev/host.lock
+      - name: School OS, with this package attached
+        timeout-minutes: 15
+        run: bin/dev up
       - name: Host trial
-        env:
-          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
-        run: package/bin/host-integration.sh host
-      - name: The sample Directory API
-        run: |
-          mkdir -p "$MOCK_DIRECTORY_SHARED"
-          nohup php package/host-trial/directory-mock-server.php package host "$MOCK_DIRECTORY_SHARED" "${MOCK_DIRECTORY_ADDRESS%:*}" "${MOCK_DIRECTORY_ADDRESS#*:}" > "$RUNNER_TEMP/directory-mock.log" 2>&1 &
-          for _ in $(seq 50); do [ -e "$MOCK_DIRECTORY_SHARED/ready" ] && exit 0; sleep 0.2; done
-          cat "$RUNNER_TEMP/directory-mock.log"; exit 1
+        timeout-minutes: 10
+        run: bin/host-integration.sh
       - name: Directory host trial
         if: success() || failure()
-        env:
-          COMPOSER_AUTH: '{"github-oauth": {"github.com": "${{ github.token }}"}}'
-        run: package/bin/host-integration-directory.sh host
+        timeout-minutes: 10
+        run: bin/host-integration-directory.sh
+      - name: The host's logs
+        if: failure()
+        run: |
+          # shellcheck disable=SC2016 # expanded in the host
+          bin/dev shell sh -c 'tail -n 200 "$DIGISZTER_ETC"/naplok/*.jsonl' || true
 
   # the result, one of four: a check run "Host trial result" on the commit (passed, failed, skipped, not available)
   result:
@@ -202,6 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+          RELEASE: ${{ github.event_name == 'schedule' && (vars.SCHOOL_OS_CHANNEL || 'stable') || inputs.release }}
           STATE: ${{ needs.plan.outputs.state }}
           TRIAL: ${{ needs.host.result }}
           REASON: ${{ needs.plan.outputs.reason }}

@@ -27,7 +27,7 @@ final class RepositoryContentTest extends TestCase
         $found = [];
         $files = new \RecursiveIteratorIterator(new \RecursiveCallbackFilterIterator(
             new \RecursiveDirectoryIterator($root, \FilesystemIterator::SKIP_DOTS),
-            static fn (\SplFileInfo $file): bool => !in_array($file->getFilename(), ['vendor', '.git', '.phpunit.cache', 'composer.lock'], true),
+            static fn (\SplFileInfo $file): bool => !in_array($file->getFilename(), ['vendor', '.git', '.dev', '.phpunit.cache', 'composer.lock'], true),
         ));
         foreach ($files as $file) {
             if (!$file instanceof \SplFileInfo || !$file->isFile() || $file->getPathname() === __FILE__) {

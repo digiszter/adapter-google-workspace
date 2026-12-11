@@ -1,37 +1,35 @@
 #!/usr/bin/env bash
-# The host trial: this package installed by Composer into a School OS host (a disposable copy of the host artifact of
-# .github/host-artifact, its dependencies installed, its database reachable), the host's porter calendar sync against the
-# sample Google Calendar API and its token endpoint (host-trial/mock-server.php) over TLS with the binding's pin, its
-# token grant and a fresh sample service-account key; the calendar's changes and a series read through the host's
-# adapters (host-trial/changes.php); the teacher's and a booking label's calendar through the same installed adapter
-# under their own binding instances (host-trial/instances.php).
-#   MOCK_ADDRESS=10.200.0.1:8443 MOCK_SHARED=<the sample API's directory> bin/host-integration.sh <host directory>
-# DIGISZTER_CONFIG and DIGISZTER_SECRETS_DIR name the host's settings (the secrets directory is written: the key).
-# Exit code 0: every step passed. It changes the host's Composer files and database.
+# The host trial: this working copy attached to the School OS developer host (bin/dev up: the released School OS
+# development image of dev/host.lock), the host's porter calendar sync against the sample Google Calendar API and its
+# token endpoint (host-trial/mock-server.php) over TLS with the binding's pin, its token grant and a fresh sample
+# service-account key; the calendar's changes and a series read through the host's adapters (host-trial/changes.php); the
+# teacher's and a booking label's calendar through the same attached adapter under their own binding instances
+# (host-trial/instances.php).
+#   bin/dev up && bin/host-integration.sh
+# Run on the machine, it goes into the running host (host-trial/host.sh). Exit code 0: every step passed; 3: no host is
+# running. It changes the host's database (its sample data is removed at the end).
 set -uo pipefail
 adapter="$(cd "$(dirname "$0")/.." && pwd)"
-host="$(cd "${1:?usage: bin/host-integration.sh <host directory>}" && pwd)"
-: "${MOCK_ADDRESS:?}" "${MOCK_SHARED:?}" "${DIGISZTER_CONFIG:?}" "${DIGISZTER_SECRETS_DIR:?}"
-export MOCK_ADDRESS MOCK_SHARED
-cd "$host"
+# shellcheck source=host-trial/host.sh
+. "$adapter/host-trial/host.sh"
+trial_into_host bin/host-integration.sh "$@"
+cd "$host" || exit 1
 status=0
 fail() { echo "  FAIL: $*"; status=1; }
 step() { printf '\n==== %s ====\n' "$*"; }
 check() { php "$adapter/host-trial/check.php" "$@"; }
 sync() { : > "$MOCK_SHARED/calls.log"; php bin/utemezo.php --futtat naptarszinkron; echo "  exit $?"; }
 base="$DIGISZTER_CONFIG"
-# the working copy has no version of its own (a release's version is its tag): it is installed as 0.0.0
-version=0.0.0
-work="$(mktemp -d)"
+trial_start host-trial/mock-server.php 8443
+# the attached working copy's version (the developer host takes it from CHANGELOG.md)
+version="$(cut -d' ' -f3 .dev-host-attached)"
 # a fresh sample service-account key: its JSON file is the binding's secret, its public half the token endpoint's
 php -r '$k = openssl_pkey_new(["private_key_bits" => 2048, "private_key_type" => OPENSSL_KEYTYPE_RSA]); openssl_pkey_export($k, $pem);
     file_put_contents($argv[1], json_encode(["type" => "service_account", "client_email" => "calendar-sync@example-project.example.org", "private_key" => $pem]));
     file_put_contents($argv[2], openssl_pkey_get_details($k)["key"]);' "$DIGISZTER_SECRETS_DIR/calendar_service_account" "$MOCK_SHARED/sa-public.pem"
 chmod 0600 "$DIGISZTER_SECRETS_DIR/calendar_service_account"
 
-step "1. the adapter $version installed from its checkout"
-composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false, \"versions\": {\"digiszter/adapter-google-workspace\": \"$version\"}}}"
-composer require "digiszter/adapter-google-workspace:$version" --no-interaction --no-progress --quiet || { fail 'composer require'; exit 1; }
+step "1. the adapter $version attached from the working copy"
 php bin/modules.php check > "$work/modules-check.txt" 2>&1 || { cat "$work/modules-check.txt"; fail 'modules.php check'; }
 grep -E "^google_workspace: digiszter/adapter-google-workspace $version" "$work/modules-check.txt" || { cat "$work/modules-check.txt"; fail 'the check does not list the module'; }
 
@@ -136,6 +134,5 @@ check handback || fail 'no way back'
 step '12. clean up'
 php "$adapter/host-trial/instances.php" clean || fail 'clean up'
 php "$adapter/host-trial/seed.php" clean || fail 'clean up'
-rm -rf "$work"
 [ "$status" = 0 ] && echo 'host trial: every step passed' || echo 'host trial: FAILED'
 exit $status
