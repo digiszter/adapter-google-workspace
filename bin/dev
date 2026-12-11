@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# The School OS dev host for this repository: one command for a local School OS with synthetic data, this working copy
+# attached. Copy this file unchanged to bin/dev; the School OS development image's own driver does the work
+# (`bin/dev help`; the launcher's source: deploy/dev-host/bin-dev of School OS).
+#
+#   bin/dev up | down | reset | status | check | migrate | sample | logs | shell | test-host | contracts
+#   bin/dev pin REF      pin a School OS development image (a tag or a digest) in dev/host.lock
+#
+# dev/host.lock: one line, the image by digest (<registry>/<owner>/<name>@sha256:<64 hex>); lines with # are notes. A
+# registry that needs a login: log in once (`docker login <registry>`). DEV_HOST_IMAGE overrides the pin (a locally
+# built image). The driver is unpacked from the image into .dev/ (keep .dev/ out of git).
+set -euo pipefail
+root="$(cd "$(dirname "$0")/.." && pwd -P)"
+lock="$root/dev/host.lock"
+
+if [ "${1:-}" = pin ]; then
+    ref="${2:?usage: bin/dev pin <image reference>}"
+    docker pull "$ref" > /dev/null
+    repo="${ref%@*}"
+    repo="${repo%:*}"
+    digest="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ref" | grep -F "$repo@" | head -1)"
+    [ -n "$digest" ] || { echo "no digest for $ref" >&2; exit 1; }
+    mkdir -p "$root/dev"
+    { echo '# The pinned School OS development image (bin/dev pin <ref>).'; echo "$digest"; } > "$lock"
+    echo "dev/host.lock: $digest"
+    exit 0
+fi
+
+image="${DEV_HOST_IMAGE:-}"
+if [ -z "$image" ]; then
+    [ -f "$lock" ] || { echo 'dev/host.lock is missing: bin/dev pin <image reference>' >&2; exit 2; }
+    image="$(grep -vE '^[[:space:]]*(#|$)' "$lock" | head -1 | tr -d '[:space:]')"
+    [[ "$image" =~ ^[a-z0-9.:-]+(/[a-z0-9._-]+)+@sha256:[0-9a-f]{64}$ ]] \
+        || { echo "dev/host.lock: one image by digest (<registry>/<owner>/<name>@sha256:<64 hex>), not '$image'" >&2; exit 2; }
+    if ! docker image inspect "$image" > /dev/null 2>&1; then
+        docker pull "$image" || {
+            echo "The image could not be pulled: when its registry needs a login, log in (docker login ${image%%/*})." >&2
+            exit 1
+        }
+    fi
+fi
+id="$(docker image inspect --format '{{.Id}}' "$image" | sed 's/^sha256://' | cut -c1-12)"
+driver="$root/.dev/host-$id"
+if [ ! -x "$driver/driver.sh" ]; then
+    rm -rf "$driver.tmp"
+    mkdir -p "$driver.tmp"
+    docker run --rm --entrypoint tar "$image" -C /usr/share/dev-host -c . | tar -x -C "$driver.tmp"
+    mv "$driver.tmp" "$driver"
+fi
+DEV_HOST_IMAGE="$image" DEV_HOST_WORKSPACE="$root" exec "$driver/driver.sh" "$@"

@@ -161,22 +161,39 @@ remove the old key.
 Tests run against in-memory fakes of the Google APIs (`tests/Support/`); no Google account is needed.
 `tests/RepositoryContentTest.php` keeps the repository free of real addresses and domains.
 
-**Host trial.** `.github/workflows/host-trial.yml` installs the package into the School OS host pinned by
-`.github/host-artifact` and runs it against TLS fakes of the Google APIs. It is not a required check; it reads the host
-artifact through a read-only GitHub App (variable `SOS_READ_APP_ID`, secret `SOS_READ_APP_PRIVATE_KEY`) and is skipped
-without them. By hand, with the host's dependencies and database installed and `DIGISZTER_CONFIG` and
-`DIGISZTER_SECRETS_DIR` set:
+**Developer host.** `bin/dev` starts a local School OS with a synthetic school from the released School OS development
+image that `dev/host.lock` pins: one School OS release, by digest (Docker with Compose v2). The image is public: it is
+pulled anonymously, without a login, a token or access to School OS's source. The working copy is attached live
+(`/workspace` in the host, installed as a path package with a symlink; its version is the `0.0.0` heading of
+`CHANGELOG.md`).
 
 ```sh
-SCHOOL_OS_HOST_REPOSITORY=<owner/name> GH_TOKEN=<token> bin/fetch-host.sh get .github/host-artifact <host directory>
-php host-trial/mock-server.php . <host directory> <calendar mock directory> <private address> 8443 &
-MOCK_ADDRESS=<private address>:8443 MOCK_SHARED=<calendar mock directory> bin/host-integration.sh <host directory>
-php host-trial/directory-mock-server.php . <host directory> <directory mock directory> <private address> 8444 &
-MOCK_DIRECTORY_ADDRESS=<private address>:8444 MOCK_DIRECTORY_SHARED=<directory mock directory> bin/host-integration-directory.sh <host directory>
+bin/dev up          # prints the addresses (the admin site with its DEV user switcher); bin/dev status, check, shell, down; bin/dev help
 ```
 
-The fakes listen on a private, non-loopback address. `bin/fetch-host.sh pin` prints the newest host artifact's pin line;
-a host artifact expires after 90 days.
+**Host trial.** `bin/host-integration.sh` (the calendar) and `bin/host-integration-directory.sh` (the directory) run the
+attached adapter in the running developer host against TLS fakes of the Google APIs (`host-trial/`), on the host's own
+private address; they exit 3 when no host is running. CI runs the same on the same image
+(`.github/workflows/host-trial.yml`, not a required check) when the package changes, and once a week on a School OS
+release newer than the pinned one. Its result is passed, failed, skipped or not available (e.g. no pinned release with
+the module API `composer.json` requires).
+
+```sh
+bin/dev up && bin/host-integration.sh && bin/host-integration-directory.sh
+```
+
+The releases come from the image's registry (`tools/school_os.py`): `X.Y.Z` is stable, `X.Y.Z-fast.N` fast. Moving the
+pin is a pull request:
+
+```sh
+tools/school_os.py releases          # the releases of the pinned image
+tools/school_os.py pin               # the newest stable release into dev/host.lock
+tools/school_os.py pin --fast        # the newest release, fast or stable
+tools/school_os.py pin <registry>/<owner>/school-os-dev:<version>   # a given one (also: another namespace of the image)
+```
+
+The weekly trial follows the stable releases; the repository variable `SCHOOL_OS_CHANNEL=fast` makes it follow the fast
+ones too. The pin is a fast release while School OS has no stable one.
 
 **Releases.** `.github/workflows/release.yml` releases every change of the package content merged to `main`; the
 version follows the Conventional Commits since the last release (`type!:` breaks, `feat:` adds, anything else

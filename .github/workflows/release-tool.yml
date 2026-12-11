@@ -87,7 +87,7 @@ jobs:
           unzip -Z1 "$zip"
           echo '::endgroup::'
           unzip -Z1 "$zip" | grep -qx "$(get archive)-$next/src/GoogleWorkspaceModule.php" || { echo "::error::the code is not in the package"; exit 1; }
-          ! unzip -Z1 "$zip" | grep -E "^$(get archive)-$next/(tests|bin|host-trial|\.github|README\.md|composer\.lock)" \
+          ! unzip -Z1 "$zip" | grep -E "^$(get archive)-$next/(tests|bin|dev|tools|host-trial|\.github|README\.md|composer\.lock)" \
             || { echo "::error::a development file is in the package"; exit 1; }
           [ "$(unzip -p "$zip" "$(get archive)-$next/composer.json" | jq -r .version)" = "$next" ] \
             || { echo "::error::the package's composer.json does not carry $next"; exit 1; }

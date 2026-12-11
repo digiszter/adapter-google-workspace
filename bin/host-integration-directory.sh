@@ -1,27 +1,27 @@
 #!/usr/bin/env bash
-# The directory host trial: this package installed by Composer into a School OS host (a disposable copy of the host
-# artifact of .github/host-artifact, its dependencies installed, its database reachable), the host's directory gate, its
-# teacher group and its read-only status and diff against the sample Directory API and its token endpoint
-# (host-trial/directory-mock-server.php) over TLS with the bindings' pin: three bindings (read, write, credentials), each
-# with its own sample service-account key and its own Google scopes.
-#   MOCK_DIRECTORY_ADDRESS=10.200.0.1:8444 MOCK_DIRECTORY_SHARED=<the sample API's directory> bin/host-integration-directory.sh <host directory>
-# DIGISZTER_CONFIG and DIGISZTER_SECRETS_DIR name the host's settings (the secrets directory is written: the keys).
-# Exit code 0: every step passed. It changes the host's Composer files and database.
+# The directory host trial: this working copy attached to the School OS developer host (bin/dev up: the released School
+# OS development image of dev/host.lock), the host's directory gate, its teacher group and its read-only status and diff
+# against the sample Directory API and its token endpoint (host-trial/directory-mock-server.php) over TLS with the
+# bindings' pin: three bindings (read, write, credentials), each with its own sample service-account key and its own
+# Google scopes.
+#   bin/dev up && bin/host-integration-directory.sh
+# Run on the machine, it goes into the running host (host-trial/host.sh). Exit code 0: every step passed; 3: no host is
+# running. It changes the host's database (its sample accounts are removed at the end).
 set -uo pipefail
 adapter="$(cd "$(dirname "$0")/.." && pwd)"
-host="$(cd "${1:?usage: bin/host-integration-directory.sh <host directory>}" && pwd)"
-: "${MOCK_DIRECTORY_ADDRESS:?}" "${MOCK_DIRECTORY_SHARED:?}" "${DIGISZTER_CONFIG:?}" "${DIGISZTER_SECRETS_DIR:?}"
-export MOCK_ADDRESS="$MOCK_DIRECTORY_ADDRESS" MOCK_SHARED="$MOCK_DIRECTORY_SHARED"
-cd "$host"
+# shellcheck source=host-trial/host.sh
+. "$adapter/host-trial/host.sh"
+trial_into_host bin/host-integration-directory.sh "$@"
+cd "$host" || exit 1
 status=0
 fail() { echo "  FAIL: $*"; status=1; }
 step() { printf '\n==== %s ====\n' "$*"; }
 check() { php "$adapter/host-trial/directory-check.php" "$@"; }
 fresh() { : > "$MOCK_SHARED/calls.log"; }
 base="$DIGISZTER_CONFIG"
-# the working copy has no version of its own (a release's version is its tag): it is installed as 0.0.0
-version=0.0.0
-work="$(mktemp -d)"
+trial_start host-trial/directory-mock-server.php 8444
+# the attached working copy's version (the developer host takes it from CHANGELOG.md)
+version="$(cut -d' ' -f3 .dev-host-attached)"
 scope='https://www.googleapis.com/auth/'
 # a sample service-account key of a binding: its JSON file the binding's secret, its public half a key of its issuer
 new_key() {   # $1: the binding, $2: the key's name
@@ -36,9 +36,7 @@ use_key() {   # $1: the binding, $2: the key's name: the binding's secret
 }
 for binding in read write credentials; do new_key "$binding" first; use_key "$binding" first; done
 
-step "1. the adapter $version installed from its checkout"
-composer config repositories.adapter-google-workspace "{\"type\": \"path\", \"url\": \"$adapter\", \"options\": {\"symlink\": false, \"versions\": {\"digiszter/adapter-google-workspace\": \"$version\"}}}"
-composer require "digiszter/adapter-google-workspace:$version" --no-interaction --no-progress --quiet || { fail 'composer require'; exit 1; }
+step "1. the adapter $version attached from the working copy"
 php bin/modules.php check > "$work/modules-check.txt" 2>&1 || { cat "$work/modules-check.txt"; fail 'modules.php check'; }
 grep -E "^google_workspace: digiszter/adapter-google-workspace $version" "$work/modules-check.txt" || { cat "$work/modules-check.txt"; fail 'the check does not list the module'; }
 
@@ -157,6 +155,5 @@ php bin/directory.php status | grep '^read' | grep -vq 'elérhető (' || fail 's
 
 step '12. clean up'
 check clean || fail 'clean up'
-rm -rf "$work"
 [ "$status" = 0 ] && echo 'directory host trial: every step passed' || echo 'directory host trial: FAILED'
 exit $status

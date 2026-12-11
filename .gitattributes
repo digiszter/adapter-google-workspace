@@ -8,9 +8,11 @@
 /bin export-ignore
 /ci.sh export-ignore
 /composer.lock export-ignore
+/dev export-ignore
 /host-trial export-ignore
 /phpstan.neon.dist export-ignore
 /phpunit.xml.dist export-ignore
 /README.md export-ignore
 /renovate.json export-ignore
 /tests export-ignore
+/tools export-ignore
