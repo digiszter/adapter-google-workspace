@@ -21,8 +21,11 @@ use SchoolOs\ModuleApi\Integration\Outcome;
  */
 final class CalendarApi
 {
-    /** At most this many pages of a listing (of {@see PAGE} events each). */
-    public const MAX_PAGES = 40;
+    /**
+     * At most this many pages of a listing (of {@see PAGE} events each): a guard against a listing that never ends, far
+     * above any school calendar (a long-running shared calendar, an endless series' occurrences).
+     */
+    public const MAX_PAGES = 400;
     public const PAGE = 250;
     private const RATE_LIMITS = ['rateLimitExceeded', 'userRateLimitExceeded', 'quotaExceeded'];
 
