@@ -15,7 +15,8 @@ use SchoolOs\ModuleApi\InvalidInput;
 /**
  * Google's event resource ↔ the port's {@see CalendarEvent}; no Google field reaches the host. The private extended
  * properties carry the owner (`sos_owner`), the key (`sos_key`) and the host's properties (`sos_p_<name>`); the other
- * private properties are left as they are. An event's id is derived from its owner and key ({@see id()}), so a create
+ * private properties are left as they are; another writer's event read at a key's id gives that writer's private
+ * properties as `legacy_<name>`, read only (never written). An event's id is derived from its owner and key ({@see id()}), so a create
  * is idempotent and another writer's event of the same key is found at the same id. A timed event is written as its
  * wall time with its zone (`dateTime` without an offset, `timeZone`), read back in the zone it names; the tone is the
  * event colour; `busy` is the transparency; the version is the etag. A series' rule is its `recurrence`: one `RRULE`
@@ -26,6 +27,8 @@ final class EventMapping
     public const OWNER = 'sos_owner';
     public const KEY = 'sos_key';
     public const PROPERTY = 'sos_p_';
+    /** The prefix of another writer's private properties on an event of its read at a key's id. */
+    public const LEGACY = 'legacy_';
     private const RESPONSES = ['accepted' => Attendee::ACCEPTED, 'declined' => Attendee::DECLINED, 'tentative' => Attendee::TENTATIVE,
         'needsAction' => Attendee::NEEDS_ACTION];
 
@@ -110,13 +113,18 @@ final class EventMapping
                 $properties[substr($name, strlen(self::PROPERTY))] = $value;
             }
         }
-        $attendees = [];
-        foreach (is_array($stored['attendees'] ?? null) ? $stored['attendees'] : [] as $guest) {
-            $guest = Json::objectAt($guest);
-            $email = strtolower(Json::string($guest['email'] ?? null));
-            if (filter_var($email, FILTER_VALIDATE_EMAIL) !== false && strlen($email) <= 254 && !isset($attendees[$email]) && count($attendees) < 100) {
-                $attendees[$email] = new Attendee($email, self::RESPONSES[Json::string($guest['responseStatus'] ?? null)] ?? null);
+        if ($ownership !== null && $this->legacyMarker !== '' && !isset($private[self::OWNER])) {
+            // another writer's event taken over: its own marks, read only, so the host can tell what that writer wrote
+            foreach ($private as $name => $value) {
+                if ($name !== $this->legacyMarker && preg_match(CalendarEvent::NAME, self::LEGACY.$name) === 1 && strlen($value) <= 1024
+                    && count($properties) < 10) {
+                    $properties[self::LEGACY.$name] = $value;
+                }
             }
+        }
+        $attendees = [];
+        foreach (self::visibleGuests($stored) as $email => $guest) {
+            $attendees[$email] = new Attendee($email, self::RESPONSES[Json::string($guest['responseStatus'] ?? null)] ?? null);
         }
         $color = Json::string($stored['colorId'] ?? null);
         $series = Json::string($stored['recurringEventId'] ?? null);
@@ -270,6 +278,56 @@ final class EventMapping
     }
 
     /**
+     * The stored guests the host is given, by their lower-case address: a valid address, once, at most 100; each as the
+     * calendar stores it.
+     *
+     * @param array<string,mixed> $stored
+     * @return array<string,array<string,mixed>>
+     */
+    public static function visibleGuests(array $stored): array
+    {
+        $guests = [];
+        foreach (is_array($stored['attendees'] ?? null) ? $stored['attendees'] : [] as $guest) {
+            $guest = Json::objectAt($guest);
+            $email = strtolower(Json::string($guest['email'] ?? null));
+            if (filter_var($email, FILTER_VALIDATE_EMAIL) !== false && strlen($email) <= 254 && !isset($guests[$email]) && count($guests) < 100) {
+                $guests[$email] = $guest;
+            }
+        }
+        return $guests;
+    }
+
+    /**
+     * The guest list written over a stored event: each of the host's guests as the calendar stores it when it is there
+     * (with what the calendar knows of them: the name, the answer, optional or not, a comment, the extra guests), a new
+     * one by its address; and the stored guests the host is not given ({@see visibleGuests()}: an address it cannot read,
+     * one over the limit) as they are. A write of the guests changes only who is a guest.
+     *
+     * @param list<Attendee> $attendees
+     * @param array<string,mixed> $stored
+     * @return list<array<string,mixed>>
+     */
+    public function guestsOver(array $attendees, array $stored): array
+    {
+        $visible = self::visibleGuests($stored);
+        $list = [];
+        $written = [];
+        foreach ($attendees as $attendee) {
+            $list[] = $visible[$attendee->email] ?? array_filter(['email' => $attendee->email,
+                'responseStatus' => $attendee->response === null ? null : array_search($attendee->response, self::RESPONSES, true)]);
+            $written[$attendee->email] = true;
+        }
+        foreach (is_array($stored['attendees'] ?? null) ? $stored['attendees'] : [] as $guest) {
+            $guest = Json::objectAt($guest);
+            $email = strtolower(Json::string($guest['email'] ?? null));
+            if (!isset($visible[$email]) && !isset($written[$email])) {
+                $list[] = $guest;
+            }
+        }
+        return $list;
+    }
+
+    /**
      * The private properties of the host's event: its owner, key and properties (with the other writer's marker, when
      * set); a property the stored event has and the event no more is removed (null).
      *
@@ -288,7 +346,9 @@ final class EventMapping
             }
         }
         foreach ($event->properties as $name => $value) {
-            $private[self::PROPERTY.$name] = $value;
+            if (!str_starts_with($name, self::LEGACY)) {
+                $private[self::PROPERTY.$name] = $value;
+            }
         }
         return $private;
     }

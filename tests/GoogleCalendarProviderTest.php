@@ -118,8 +118,9 @@ final class GoogleCalendarProviderTest extends TestCase
 
         $provider = $this->provider(['legacy_marker' => 'legacy']);
         $found = $provider->find($calendar, 'porta', 'porta|7');
-        $this->assertSame([$legacyId, 'porta', 'porta|7', 'Old title', [], CalendarEvent::CONFIRMED],
-            [$found?->id, $found?->owner, $found?->key, $found?->title, $found?->properties, $found?->status], 'the marker is translated to the key');
+        $this->assertSame([$legacyId, 'porta', 'porta|7', 'Old title', ['legacy_hash' => 'abc'], CalendarEvent::CONFIRMED],
+            [$found?->id, $found?->owner, $found?->key, $found?->title, $found?->properties, $found?->status],
+            'the marker is translated to the key, the other writer\'s marks are read as legacy_<name>');
         $this->assertSame([], $provider->managed($calendar, 'porta', new DateTimeImmutable('2026-12-07'), new DateTimeImmutable('2026-12-08')),
             'not listed before it has a key');
         $this->google->calls = [];
@@ -142,6 +143,26 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->google->put(self::SHARED, ['extendedProperties' => ['private' => ['legacy' => 'porta', 'hash' => 'x']], 'summary' => 'Rewritten']
             + $this->stored($new->id));
         $this->assertSame('Rewritten', $provider->find($calendar, 'porta', 'porta|9')?->title);
+    }
+
+    public function testAFormerWritersEventIsTakenOverWithItsMarksOnlyWhenNoFieldIsWritten(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $legacyId = 'dg'.sha1('porta|7');
+        $this->google->put(self::SHARED, ['id' => $legacyId, 'summary' => 'Edited in the calendar', 'colorId' => '3', 'start' => ['dateTime' => '2026-12-07T08:00:00+01:00'],
+            'end' => ['dateTime' => '2026-12-07T09:30:00+01:00'], 'extendedProperties' => ['private' => ['legacy' => 'porta', 'hash' => 'abc']]]);
+        $provider = $this->provider(['legacy_marker' => 'legacy']);
+        $found = $provider->find($calendar, 'porta', 'porta|7');
+        $this->assertNotNull($found);
+        $mark = count($this->google->calls);
+        $taken = $provider->update($calendar, $found->with(['properties' => ['fingerprint' => 'f1'] + $found->properties]), [], false);
+        $this->assertSame([['PATCH', ['extendedProperties' => ['private' => ['sos_owner' => 'porta', 'sos_key' => 'porta|7', 'legacy' => 'porta', 'sos_p_fingerprint' => 'f1']]], 'none']],
+            array_map(static fn (array $c): array => [$c['method'], $c['body'], self::query($c['url'])['sendUpdates'] ?? null],
+                array_values(array_filter(array_slice($this->google->calls, $mark), static fn (array $c): bool => $c['method'] !== 'GET'))),
+            'only the marks: no field, no legacy_ property written back, no one told');
+        $stored = $this->stored($legacyId);
+        $this->assertSame(['Edited in the calendar', '3', 'abc'], [$stored['summary'] ?? null, $stored['colorId'] ?? null, EventMapping::private($stored)['hash'] ?? null]);
+        $this->assertSame(['fingerprint' => 'f1'], $taken->properties, 'once the host\'s, the other writer\'s marks are no more read');
     }
 
     public function testTakingOverAFormerWritersEventKeepsTheGuestsAddedInTheCalendar(): void
@@ -229,6 +250,62 @@ final class GoogleCalendarProviderTest extends TestCase
         $this->assertStringContainsString('sendUpdates=none', $last['url']);
         $this->assertSame(['id', 'owner', 'key', 'version', 'status', 'title', 'start', 'end', 'location', 'description', 'busy', 'attendees'],
             array_keys($cleared->data()), 'no Google field reaches the host');
+    }
+
+    public function testTheGuestsTakenOffAreToldAndWhatTheCalendarKnowsOfAGuestStays(): void
+    {
+        $calendar = CalendarRef::shared(self::SHARED);
+        $provider = $this->provider();
+        $created = $provider->create($calendar, $this->event('porta|9', changes: ['attendees' => [new Attendee('guest@example.org')]]), true);
+        $this->assertSame(['guest@example.org'], $this->google->invited);
+        // in the calendar: the guest answered and is marked optional, a person added a guest with a name, and one the host cannot read
+        $this->google->put(self::SHARED, ['attendees' => [
+            ['email' => 'Guest@Example.org', 'displayName' => 'Sample Guest', 'optional' => true, 'comment' => 'late', 'responseStatus' => 'accepted'],
+            ['email' => 'not an address', 'responseStatus' => 'needsAction'],
+            ['email' => 'hand@example.org', 'displayName' => 'Sample Hand', 'additionalGuests' => 2],
+        ]] + $this->stored($created->id));
+        $read = $this->found($provider, $calendar, 'porta|9');
+        $this->assertSame(['guest@example.org', 'hand@example.org'], array_map(static fn (Attendee $a): string => $a->email, $read->attendees));
+
+        // a new guest: invited, the others written as the calendar keeps them
+        $provider->update($calendar, $read->with(['attendees' => [...$read->attendees, new Attendee('new@example.org')]]), [CalendarEvent::ATTENDEES], true);
+        $last = $this->google->calls[count($this->google->calls) - 1];
+        $this->assertStringContainsString('sendUpdates=all', $last['url']);
+        $this->assertSame([
+            ['email' => 'Guest@Example.org', 'displayName' => 'Sample Guest', 'optional' => true, 'comment' => 'late', 'responseStatus' => 'accepted'],
+            ['email' => 'hand@example.org', 'displayName' => 'Sample Hand', 'additionalGuests' => 2],
+            ['email' => 'new@example.org'],
+            ['email' => 'not an address', 'responseStatus' => 'needsAction'],
+        ], $last['body']['attendees'] ?? null, 'only who is a guest changes');
+
+        // the host's guests taken off, the last of the readable ones too: they are told (a cancellation), the unreadable one stays
+        $read = $this->found($provider, $calendar, 'porta|9');
+        $provider->update($calendar, $read->with(['attendees' => [new Attendee('hand@example.org')]]), [CalendarEvent::ATTENDEES], true);
+        $this->assertSame(['guest@example.org', 'new@example.org'], array_map('strtolower', $this->google->cancelled));
+        $read = $this->found($provider, $calendar, 'porta|9');
+        $provider->update($calendar, $read->with(['attendees' => []]), [CalendarEvent::ATTENDEES], true);
+        $last = $this->google->calls[count($this->google->calls) - 1];
+        $this->assertStringContainsString('sendUpdates=all', $last['url'], 'the last guest taken off is told too');
+        $this->assertSame([['email' => 'not an address', 'responseStatus' => 'needsAction']], $last['body']['attendees'] ?? null);
+        $this->assertSame(['guest@example.org', 'new@example.org', 'hand@example.org'], array_map('strtolower', $this->google->cancelled));
+
+        // without notify nobody is told; with nobody to tell, neither
+        $this->google->put(self::SHARED, ['attendees' => [['email' => 'quiet@example.org']]] + $this->stored($created->id));
+        $read = $this->found($provider, $calendar, 'porta|9');
+        $provider->update($calendar, $read->with(['attendees' => []]), [CalendarEvent::ATTENDEES], false);
+        $this->assertStringContainsString('sendUpdates=none', $this->google->calls[count($this->google->calls) - 1]['url']);
+        $read = $this->found($provider, $calendar, 'porta|9');
+        $provider->update($calendar, $read->with(['attendees' => []]), [CalendarEvent::ATTENDEES], true);
+        $this->assertStringContainsString('sendUpdates=none', $this->google->calls[count($this->google->calls) - 1]['url']);
+
+        // a bound event the same way: its last host guest taken off is told
+        $this->google->put(self::SHARED, ['id' => 'linked9', 'summary' => 'Made by hand', 'start' => ['dateTime' => '2026-12-08T10:00:00', 'timeZone' => self::ZONE],
+            'end' => ['dateTime' => '2026-12-08T11:00:00', 'timeZone' => self::ZONE], 'attendees' => [['email' => 'bound@example.org', 'displayName' => 'Sample Bound']]]);
+        $bound = $provider->bound($calendar, 'linked9');
+        $this->assertNotNull($bound);
+        $provider->writeBound($calendar, $bound->with(['attendees' => []]), [CalendarEvent::ATTENDEES], true);
+        $this->assertStringContainsString('sendUpdates=all', $this->google->calls[count($this->google->calls) - 1]['url']);
+        $this->assertSame('bound@example.org', $this->google->cancelled[count($this->google->cancelled) - 1]);
     }
 
     public function testForeignEventsAreReadButNeverWritten(): void
@@ -604,6 +681,17 @@ final class GoogleCalendarProviderTest extends TestCase
     private static function fault(int $status, string $reason, array $headers = []): array
     {
         return [$status, ['error' => ['errors' => [['reason' => $reason]], 'message' => 'detail']], $headers];
+    }
+
+    /** @return array<string,string> the query of a called address */
+    private static function query(string $url): array
+    {
+        parse_str((string) parse_url($url, PHP_URL_QUERY), $query);
+        $strings = [];
+        foreach ($query as $name => $value) {
+            $strings[(string) $name] = is_string($value) ? $value : '';
+        }
+        return $strings;
     }
 
     /**
