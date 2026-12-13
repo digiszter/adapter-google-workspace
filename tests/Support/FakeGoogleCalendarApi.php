@@ -39,6 +39,8 @@ final class FakeGoogleCalendarApi implements OutboundHttp
     public array $faults = [];
     /** @var list<string> the guests invited (an insert or patch with `sendUpdates=all`) */
     public array $invited = [];
+    /** @var list<string> the guests told of their cancellation (taken off by a patch with `sendUpdates=all`) */
+    public array $cancelled = [];
     /** @var array<string,array<string,true>> calendar → the ids moved away from it */
     private array $movedAway = [];
     private int $etag = 0;
@@ -184,6 +186,10 @@ final class FakeGoogleCalendarApi implements OutboundHttp
                 unset($body['colorId'], $stored['colorId']);
             }
             $this->invite($query, $body);
+            if (($query['sendUpdates'][0] ?? 'none') === 'all' && is_array($body['attendees'] ?? null)) {
+                $emails = static fn (mixed $list): array => array_map(static fn (mixed $g): string => Json::string(Json::objectAt($g)['email'] ?? null), is_array($list) ? $list : []);
+                array_push($this->cancelled, ...array_values(array_diff($emails($stored['attendees'] ?? null), $emails($body['attendees']))));
+            }
             $this->put($calendar, $body + $stored);
             return [200, $events[$id], []];
         }

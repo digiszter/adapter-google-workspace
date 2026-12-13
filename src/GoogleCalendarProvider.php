@@ -33,7 +33,9 @@ use SchoolOs\ModuleApi\Settings\Settings;
  * - update and delete: only an event at its owner's and key's id; the event is read first (its owner, its version, the
  *   properties to remove), and the write is conditional on the etag (412: `conflict`);
  * - a write to a calendar outside `writable` is refused before any request;
- * - an invitation goes out only with `$notify` and guests (`sendUpdates=all`); a delete never notifies;
+ * - the guests are told only with `$notify` and someone to tell (`sendUpdates=all`): the guests written are invited, the
+ *   ones taken off get a cancellation; a delete never notifies; a write of the guests keeps what the calendar knows of
+ *   each guest (name, answer, optional, comment) and the guests the host is not given;
  * - changes: the first call lists the live events from `$from` on (one occurrence each, as the other listings) and its
  *   cursor is Google's sync token; a later one lists what changed since (a deleted event cancelled); an expired token
  *   (410) is `cursor_expired`;
@@ -242,12 +244,15 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
             $private[EventMapping::PROPERTY.$name] = $value;
         }
         $body = $this->mapping->fields($event, $fields, true) + ($private === [] ? [] : ['extendedProperties' => ['private' => $private]]);
+        if (in_array(CalendarEvent::ATTENDEES, $fields, true)) {
+            $body['attendees'] = $this->mapping->guestsOver($event->attendees, $stored);
+        }
         $revive = ($stored['status'] ?? null) === 'cancelled';
         if ($revive) {
             $body['status'] = 'confirmed';
         }
         [$status, $data] = $this->api->call($calendar, 'PATCH', $this->api->events($calendar, $id),
-            ['sendUpdates' => in_array(CalendarEvent::ATTENDEES, $fields, true) ? self::updates($event, $notify) : 'none'], $body,
+            ['sendUpdates' => in_array(CalendarEvent::ATTENDEES, $fields, true) ? self::updates($event, $notify, $stored) : 'none'], $body,
             $etag === '' ? [] : ['If-Match' => $etag]);
         if ($status === 200) {
             return $this->mapping->bound($data, $id) ?? throw new OutboundFailure(Outcome::uncertain('the calendar API\'s answer to a write is no event'));
@@ -305,12 +310,15 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
     private function patch(CalendarRef $calendar, string $id, array $stored, CalendarEvent $event, array $fields, bool $notify, bool $revive): CalendarEvent
     {
         $body = $this->mapping->fields($event, $fields, true) + ['extendedProperties' => ['private' => $this->mapping->properties($event, $stored)]];
+        if (in_array(CalendarEvent::ATTENDEES, $fields, true)) {
+            $body['attendees'] = $this->mapping->guestsOver($event->attendees, $stored);
+        }
         if ($revive) {
             $body['status'] = 'confirmed';
         }
         $etag = Json::string($stored['etag'] ?? null);
         [$status, $data] = $this->api->call($calendar, 'PATCH', $this->api->events($calendar, $id),
-            ['sendUpdates' => $revive ? 'none' : self::updates($event, $notify)], $body, $etag === '' ? [] : ['If-Match' => $etag]);
+            ['sendUpdates' => $revive ? 'none' : self::updates($event, $notify, $stored)], $body, $etag === '' ? [] : ['If-Match' => $etag]);
         if ($status === 200) {
             return $this->read($data, [(string) $event->owner, (string) $event->key]);
         }
@@ -417,9 +425,15 @@ final class GoogleCalendarProvider implements CalendarProvider, BoundEvents
         };
     }
 
-    private static function updates(CalendarEvent $event, bool $notify): string
+    /**
+     * The guests are told (`all`) only when asked and there is someone to tell: a guest of the event written (an
+     * invitation), or one of the stored event's guests (a cancellation, when the write takes them off).
+     *
+     * @param array<string,mixed> $stored
+     */
+    private static function updates(CalendarEvent $event, bool $notify, array $stored = []): string
     {
-        return $notify && $event->attendees !== [] ? 'all' : 'none';
+        return $notify && ($event->attendees !== [] || EventMapping::visibleGuests($stored) !== []) ? 'all' : 'none';
     }
 
     /** @return array{timeMin:string,timeMax:string} */
