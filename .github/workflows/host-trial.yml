@@ -1,125 +1,118 @@
 # The package's host trials (bin/host-integration.sh for the calendar, bin/host-integration-directory.sh for the
-# directory) in the School OS developer host: the released School OS development image that dev/host.lock pins by
-# digest, started by bin/dev up with this checkout attached, as on a developer's machine; the sample Google APIs and
-# their token endpoints run in the host over TLS on its private address. The image is public: it is pulled anonymously
-# (no login, secret or package permission, no access to School OS's source). Apart from the package's own CI (ci.yml:
-# its tests, PHPStan and the module boundary, on the released module API and test kit, without a host).
+# directory): the package attached to a School OS host from this checkout, on the School OS release pinned by
+# dev/host.lock: its public development image by digest, pulled anonymously (bin/dev up: the same as locally); the sample
+# Google APIs and their token endpoints run in the host over TLS on its private address. No login, no secret, no access
+# to School OS's source. Apart from the package's own CI (ci.yml: its tests on the released module API and test kit,
+# without a host).
 #
 # Impact-based, with one of four results (bin/host-trial-plan.sh; the check run "Host trial result"): passed, failed,
-# skipped (only the documentation or another workflow changed, or a trial of the same content on the same pinned
-# School OS passed before: that run is named; a skip is no pass) or not available (no host to run on, e.g. no School OS
-# release with the module API the package requires yet: the reason and its fix are named). It runs on the package's own
-# changes, and once a week on the newest School OS release (the repository variable SCHOOL_OS_CHANNEL: stable by
-# default, or fast) when that is newer than the pinned one: a new release is tried before it is pinned
-# (tools/school_os.py pin, in a pull request). By hand (workflow_dispatch), on the pin or on a release given. Never a
-# gate: neither a merge nor a release waits for it, and a newer School OS never turns it red.
+# skipped (a trial of the same content on the same pinned release passed before: that run is named; a skip is no pass)
+# or not available (no host to run on, e.g. no School OS release with the module API the module requires yet: the reason
+# and its fix are named). It runs on the module's pull requests (not again after the merge, and not at all when only the
+# documentation or another workflow changed) and on a new School OS release (school-os.yml calls it on the pull request
+# that moves the pin, and merges it only when it passed). Never a gate of a merge or a release, and a newer School OS
+# never turns it red. One job: GitHub bills a private repository every job by the started minute.
 name: Host trial
 
 on:
-  push:
-    branches: [main]
   pull_request:
-  schedule:
-    - cron: '41 6 * * 1'
-  workflow_dispatch:
+    # what the trial does not check (IGNORE in bin/host-trial-plan.sh); a filter is safe here: no merge waits for it
+    paths-ignore:
+      - README.md
+      - CHANGELOG.md
+      - LICENSE
+      - NOTICE
+      - LICENSE-APACHE
+      - AGENTS.md
+      - CONTRIBUTING.md
+      - .gitignore
+      - renovate.json
+      - docs/**
+      - .github/workflows/ci.yml
+      - .github/workflows/release.yml
+      - .github/workflows/release-tool.yml
+      - .github/workflows/school-os.yml
+  # school-os.yml: the trial of the commit that moves the pin (its pull request's head), its conclusion back
+  workflow_call:
     inputs:
-      release:
-        description: 'A School OS release to try instead of the pin: a version, stable (the newest stable) or fast (the newest); empty: the pin'
-        required: false
-        default: ''
+      ref:
+        description: the commit to try (its result check run is written on it)
+        type: string
+        required: true
+    outputs:
+      conclusion:
+        description: the result check run's conclusion (success only when the trial passed)
+        value: ${{ jobs.trial.outputs.conclusion }}
 
 permissions:
   contents: read
 
-jobs:
-  # whether the trial runs, on which host, or why not (bin/host-trial-plan.sh): run, skipped or not available
-  plan:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      actions: read
-      checks: read
-    outputs:
-      state: ${{ steps.plan.outputs.state }}
-      reason: ${{ steps.plan.outputs.reason }}
-      host: ${{ steps.plan.outputs.host }}
-      image: ${{ steps.plan.outputs.image }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      # the pinned image (or the release asked for) comes down here: its module API against the package's requirement
-      # decides "not available"
-      - id: plan
-        timeout-minutes: 8
-        env:
-          GH_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-          RELEASE: ${{ github.event_name == 'schedule' && (vars.SCHOOL_OS_CHANNEL || 'stable') || inputs.release }}
-          SCHEDULED: ${{ github.event_name == 'schedule' && '1' || '0' }}
-          ALWAYS: ${{ github.event_name == 'workflow_dispatch' && '1' || '0' }}
-        run: bin/host-trial-plan.sh plan
+# a newer push to a pull request stops the run of the older one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
-  host:
-    needs: plan
-    if: needs.plan.outputs.state == 'run'
+jobs:
+  trial:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    permissions:
-      contents: read
+    timeout-minutes: 45
     env:
       # no scheduled jobs of the host's own beside the trial's
       DEV_HOST_SCHEDULER: '0'
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    outputs:
+      conclusion: ${{ steps.result.outputs.conclusion }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 0
           persist-credentials: false
-      # the image the plan chose (the pin, or the release tried), in this checkout's dev/host.lock only
-      - name: The School OS release
+      # whether the trial runs, on which host, or why not: run, skipped or not available (the pinned image comes down
+      # here: its module API against the module's requirement decides "not available")
+      - name: The plan
+        id: plan
+        timeout-minutes: 8
         env:
-          IMAGE: ${{ needs.plan.outputs.image }}
-          HOST: ${{ needs.plan.outputs.host }}
-        run: printf '# %s\n%s\n' "$HOST" "$IMAGE" > dev/host.lock
-      - name: School OS, with this package attached
+          GH_TOKEN: ${{ github.token }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bin/host-trial-plan.sh plan
+      # the pinned release's development image, this checkout attached: the database, the sample school, the module
+      - name: School OS, with this module attached
+        id: up
+        if: steps.plan.outputs.state == 'run'
         timeout-minutes: 15
         run: bin/dev up
       - name: Host trial
-        timeout-minutes: 10
-        run: bin/host-integration.sh
-      - name: Directory host trial
-        if: success() || failure()
-        timeout-minutes: 10
-        run: bin/host-integration-directory.sh
+        id: trial
+        if: steps.plan.outputs.state == 'run'
+        timeout-minutes: 20
+        # both run, also when the first one failed; one failed trial fails the step (the result below reads this step)
+        run: |
+          status=0
+          bin/host-integration.sh || status=1
+          bin/host-integration-directory.sh || status=1
+          exit "$status"
       - name: The host's logs
-        if: failure()
+        if: failure() && steps.plan.outputs.state == 'run'
         run: |
           # shellcheck disable=SC2016 # expanded in the host
           bin/dev shell sh -c 'tail -n 200 "$DIGISZTER_ETC"/naplok/*.jsonl' || true
-
-  # the result, one of four: a check run "Host trial result" on the commit (passed, failed, skipped, not available)
-  result:
-    needs: [plan, host]
-    if: always()
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      checks: write
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          sparse-checkout: bin/host-trial-plan.sh
-          sparse-checkout-cone-mode: false
-          persist-credentials: false
-      - timeout-minutes: 2
+      # the result, one of four: a check run "Host trial result" on the commit (passed, failed, skipped, not available);
+      # also after a failed step, not for a run that a newer push stopped
+      - name: The result
+        id: result
+        if: ${{ !cancelled() }}
+        timeout-minutes: 2
         env:
           GH_TOKEN: ${{ github.token }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          RELEASE: ${{ github.event_name == 'schedule' && (vars.SCHOOL_OS_CHANNEL || 'stable') || inputs.release }}
-          STATE: ${{ needs.plan.outputs.state }}
-          TRIAL: ${{ needs.host.result }}
-          REASON: ${{ needs.plan.outputs.reason }}
-          HOST: ${{ needs.plan.outputs.host }}
+          HEAD_SHA: ${{ inputs.ref || github.event.pull_request.head.sha || github.sha }}
+          STATE: ${{ steps.plan.outputs.state }}
+          # the trial's step is skipped when the host did not start: that is a failed trial
+          TRIAL: ${{ steps.up.outcome == 'failure' && 'failure' || steps.trial.outcome }}
+          REASON: ${{ steps.plan.outputs.reason }}
+          HOST: ${{ steps.plan.outputs.host }}
         run: bin/host-trial-plan.sh result "$STATE" "$TRIAL" "$REASON" "$HOST"

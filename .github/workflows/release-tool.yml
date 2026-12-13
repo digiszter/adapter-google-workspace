@@ -21,6 +21,11 @@ on:
 permissions:
   contents: read
 
+# a newer push to a pull request stops the run of the older one
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   release-tool:
     runs-on: ubuntu-24.04

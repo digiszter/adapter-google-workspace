@@ -1,0 +1,136 @@
+# Follows School OS's releases: when the registry has a release of dev/host.lock's channel (stable by default, or fast)
+# newer than the pinned one, bin/host-pins.sh follow moves the pin to its development image (by digest) in one pull
+# request, the module's CI (ci.yml: the required check) and the host trial (host-trial.yml) run on its head, and the
+# pull request is merged when both passed; otherwise (a trial skipped or not available too) it stays open for a person.
+# A new School OS commit alone opens nothing: the module follows released versions.
+#
+# The registry is read anonymously (the development image is public): no App, no secret, no package access. The run's
+# own token pushes the branch, opens the pull request (the repository's Actions settings: "Allow GitHub Actions to create
+# and approve pull requests") and merges it. The workflows that a pull request of the run's token starts wait for a
+# person's approval, a workflow_dispatch of the same token runs at once: so CI is dispatched here on the pull request's
+# branch, and the host trial is called here. A dispatched run's job does not count as a required check of a ruleset, a
+# commit status does: after CI passed on the pull request's head, this workflow writes the status "check" on it.
+name: School OS
+
+on:
+  # weekly: every run is billed at least a minute on a private repository, also one with no newer release; by hand sooner
+  schedule:
+    - cron: '41 5 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: school-os
+  cancel-in-progress: false
+
+jobs:
+  pins:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    outputs:
+      branch: ${{ steps.pr.outputs.branch }}
+      sha: ${{ steps.pr.outputs.sha }}
+      pr: ${{ steps.pr.outputs.pr }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: pins
+        timeout-minutes: 3
+        run: bin/host-pins.sh follow
+      # the pull request of the release (one branch per release; an open one of an older release is closed)
+      - id: pr
+        if: steps.pins.outputs.moved == 'yes'
+        timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.pins.outputs.version }}
+          BASE: ${{ github.event.repository.default_branch }}
+        run: |
+          BASE="${BASE:-$(gh repo view --json defaultBranchRef --jq .defaultBranchRef.name)}"
+          branch="school-os/$VERSION"
+          title="chore: follow School OS $VERSION"
+          pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$pr" ]; then
+            noreply=users.noreply.github.com
+            git config user.name 'github-actions[bot]'
+            git config user.email "41898282+github-actions[bot]@$noreply"
+            git switch -q -c "$branch"
+            git add dev/host.lock
+            git commit -q -m "$title"
+            git -c "http.extraHeader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" \
+              push -q -f origin "HEAD:refs/heads/$branch"
+            body="$(printf '%s\n\n%s\n' "School OS $VERSION, its development image by digest (dev/host.lock), pinned by bin/host-pins.sh follow." \
+              "Merged by the School OS workflow when CI and the host trial pass on it; otherwise it waits for a person.")"
+            gh pr create --base "$BASE" --head "$branch" --title "$title" --body "$body"
+            pr="$(gh pr list --head "$branch" --state open --json number --jq '.[0].number')"
+          fi
+          gh pr list --state open --json number,headRefName \
+            --jq ".[] | select((.headRefName | startswith(\"school-os/\")) and .headRefName != \"$branch\") | .number" \
+            | while read -r old; do gh pr close "$old" --delete-branch --comment "School OS $VERSION replaces it (#$pr)."; done
+          { echo "branch=$branch"; echo "pr=$pr"; echo "sha=$(gh pr view "$pr" --json headRefOid --jq .headRefOid)"; } >> "$GITHUB_OUTPUT"
+
+  # the module's CI on the pull request's head, dispatched with the run's token and waited for; passed on that very
+  # commit, the required "check" is written on it as a commit status (failed, nothing is written: the merge stays closed)
+  ci:
+    needs: pins
+    if: needs.pins.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: write
+      statuses: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          BRANCH: ${{ needs.pins.outputs.branch }}
+          SHA: ${{ needs.pins.outputs.sha }}
+        run: |
+          url="$(gh workflow run ci.yml --ref "$BRANCH")"
+          echo "$url"
+          run="${url##*/}"
+          gh run watch "$run" --exit-status --interval 15
+          ran="$(gh run view "$run" --json headSha --jq .headSha)"
+          [ "$ran" = "$SHA" ] || { echo "::error::CI ran on $ran, not on the pull request's head $SHA"; exit 1; }
+          gh api -X POST "repos/$GH_REPO/statuses/$SHA" -f state=success -f context=check -f target_url="$url" \
+            -f description='CI (ci.yml) passed on this commit' --jq .url
+
+  trial:
+    needs: pins
+    if: needs.pins.outputs.sha != ''
+    permissions:
+      contents: read
+      actions: read
+      checks: write
+    uses: ./.github/workflows/host-trial.yml
+    with:
+      ref: ${{ needs.pins.outputs.sha }}
+
+  merge:
+    needs: [pins, ci, trial]
+    if: always() && needs.pins.outputs.sha != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - timeout-minutes: 3
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ needs.pins.outputs.pr }}
+          SHA: ${{ needs.pins.outputs.sha }}
+          CHECK: ${{ needs.ci.result }}
+          TRIAL: ${{ needs.trial.outputs.conclusion }}
+        run: |
+          if [ "$CHECK" = success ] && [ "$TRIAL" = success ]; then
+            gh pr merge "$PR" -R "$GITHUB_REPOSITORY" --merge --match-head-commit "$SHA" --delete-branch
+          else
+            echo "::warning::CI (${CHECK:-no result}) and the host trial (${TRIAL:-no result}) did not both pass: pull request #$PR stays open for a person."
+          fi

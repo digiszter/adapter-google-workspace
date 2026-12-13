@@ -174,36 +174,48 @@ bin/dev up          # prints the addresses (the admin site with its DEV user swi
 **Host trial.** `bin/host-integration.sh` (the calendar) and `bin/host-integration-directory.sh` (the directory) run the
 attached adapter in the running developer host against TLS fakes of the Google APIs (`host-trial/`), on the host's own
 private address; they exit 3 when no host is running. CI runs the same on the same image
-(`.github/workflows/host-trial.yml`, not a required check) when the package changes, and once a week on a School OS
-release newer than the pinned one. Its result is passed, failed, skipped or not available (e.g. no pinned release with
-the module API `composer.json` requires).
+(`.github/workflows/host-trial.yml`, not a required check) on a pull request that changes more than the documentation or
+another workflow; not again after the merge. Its result is passed, failed, skipped (the same content passed before) or
+not available (e.g. no pinned release with the module API `composer.json` requires).
 
 ```sh
 bin/dev up && bin/host-integration.sh && bin/host-integration-directory.sh
 ```
 
-The releases come from the image's registry (`tools/school_os.py`): `X.Y.Z` is stable, `X.Y.Z-fast.N` fast. Moving the
-pin is a pull request:
+**Following School OS.** Every Monday, and by hand, `.github/workflows/school-os.yml` looks for a stable School OS release
+(`X.Y.Z`) newer than the pinned one in the image's registry, and moves the pin to it in a pull request of its own. It
+starts CI and the host trial on that pull request and merges it when both passed; otherwise the pull request waits for a
+person. The pin is a fast release (`X.Y.Z-fast.N`) while School OS has no stable one. By hand, in a pull request:
 
 ```sh
-tools/school_os.py releases          # the releases of the pinned image
-tools/school_os.py pin               # the newest stable release into dev/host.lock
-tools/school_os.py pin --fast        # the newest release, fast or stable
-tools/school_os.py pin <registry>/<owner>/school-os-dev:<version>   # a given one (also: another namespace of the image)
+bin/host-pins.sh follow                  # the newest release of the pin's channel (stable), when it is newer
+bin/host-pins.sh follow --channel fast   # the fast releases too; dev/host.lock keeps the channel
+bin/host-pins.sh pin <version>           # a given release
+SCHOOL_OS_DEV_IMAGE=<registry>/<owner>/school-os-dev bin/host-pins.sh follow   # another namespace of the image
 ```
-
-The weekly trial follows the stable releases; the repository variable `SCHOOL_OS_CHANNEL=fast` makes it follow the fast
-ones too. The pin is a fast release while School OS has no stable one.
 
 **Releases.** `.github/workflows/release.yml` releases every change of the package content merged to `main`; the
 version follows the Conventional Commits since the last release (`type!:` breaks, `feat:` adds, anything else
 fixes). A release's tag and name are `X.Y.Z`, without a `v`; the earlier releases' `vX.Y.Z` tags stay and count as
-releases. Repository settings expected by the workflow: immutable releases, a tag ruleset for `refs/tags/*` and a `main`
-ruleset requiring the `check` job. Preview:
+releases. Every run, also one with nothing to release and the weekly one, verifies the last published release. Preview:
 
 ```sh
 php bin/release.php plan --releases <(gh release list --json tagName,isDraft,isPrerelease)
 ```
+
+Repository settings the workflows expect: immutable releases, a tag ruleset for `refs/tags/*`, a `main` ruleset requiring
+the `check` job (source: GitHub Actions), and "Allow GitHub Actions to create and approve pull requests".
+
+**The module template.** `renovate.json`, `bin/release.php`, `bin/host-pins.sh` and the workflows `ci.yml` and
+`school-os.yml` are those of [module-template](https://github.com/digiszter/module-template), unchanged: fix them there
+first. This repository's own differences:
+
+- `host-trial.yml` runs the two host trials above instead of the template's `bin/dev check` and `bin/dev test-host`,
+  without the host's own scheduled jobs, and prints the host's logs when a trial fails.
+- `release-tool.yml` takes the place of the template's `template.yml`: on a pull request that changes how a release is
+  made, the tests and the analysis of `bin/release.php`, and a rehearsal of the release on this repository's history.
+  `host-trial.yml` and `bin/host-trial-plan.sh` name it in their lists of what the host trial does not check.
+- `release.yml` points to this README instead of the template's guide.
 
 ## License
 
