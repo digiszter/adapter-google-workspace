@@ -1,20 +1,19 @@
 # The release, by itself: main's newest commit that passed CI is released when its package differs from the last
-# published release's; nobody writes a version, a changelog entry or a hash (README.md, Releases). The host trial
-# (host-trial.yml) is no gate of it.
+# published release's; nobody writes a version, a changelog entry or a hash (README.md, Releases).
 #
-# When: after CI on a push to main, and every day and by hand for a run that never started or stopped (when main's head
+# When: after CI on a push to main, and every week and by hand for a run that never started or stopped (when main's head
 # has no CI run at all, its ./ci.sh runs here). What: the chosen commit's own bin/release.php plan, from the git
 # history: the package's content (what git archive puts in it by .gitattributes, and the build's inputs) against the
-# last published release's decides whether, the Conventional Commits since (merges too) decide the version. Before
-# anything is published: the zip (the version only in its composer.json) and SHA256SUMS, installed into an empty
-# Composer project from the zip and from the tag of a git repository (as the installations take it), then a draft
-# release with both, read back and compared. Only then is it published, which makes the tag X.Y.Z, without a v, on the
-# commit (immutable releases lock the tag and the files); the earlier releases' vX.Y.Z tags count as releases too. A
-# published release is verified (its tag, its files against SHA256SUMS and GitHub's digests), also on a rerun.
+# last published release's decides whether, the Conventional Commits since (merges too) decide the version. Before anything is published: the zip (the version only in its
+# composer.json) and SHA256SUMS, installed into an empty Composer project from the zip and from the tag of a git
+# repository (as the installations take it), then a draft release with both, read back and compared. Only then is it
+# published, which makes the tag X.Y.Z on the commit, without a v (immutable releases lock the tag and the files; the
+# earlier releases keep their tags vX.Y.Z, which count the same: the last release, a version never made again). The last
+# published release is verified (its tag, its files against SHA256SUMS and GitHub's digests) by every run, also one with
+# nothing to release: a run that stopped after publishing is completed. A repository made from the template and not yet
+# initialized (bin/init.php) releases nothing: its runs end green with a notice.
 # Every stop is recovered by a rerun or the next run: a draft is made again, a published release verified again. A
 # published version is never made again: a commit already released releases nothing, a tag of another commit is passed.
-# bin/release.php is the module template's (digiszter/module-template), its tags without a v; its tests and a rehearsal
-# on this repository's history run in release-tool.yml.
 name: release
 
 on:
@@ -22,8 +21,9 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
+  # weekly: every run is billed at least a minute on a private repository, also one with nothing to release
   schedule:
-    - cron: '23 4 * * *'
+    - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       raise:
@@ -159,7 +159,8 @@ jobs:
       - name: verify the release
         if: steps.plan.outputs.verify != ''
         env:
-          SHA: ${{ steps.commit.outputs.sha }}
+          # the release's own commit: this run's, or the last release's when there is nothing new to release
+          SHA: ${{ steps.plan.outputs.verify_sha }}
           TAG: ${{ steps.plan.outputs.verify }}
           RELEASED: ${{ steps.plan.outputs.action == 'release' }}
         run: |
@@ -182,12 +183,16 @@ jobs:
         if: always() && steps.plan.outputs.action != ''
         env:
           ACTION: ${{ steps.plan.outputs.action }}
+          REASON: ${{ steps.plan.outputs.reason }}
           TAG: ${{ steps.plan.outputs.tag }}
           BASE: ${{ steps.plan.outputs.base }}
           LEVEL: ${{ steps.plan.outputs.level }}
           SHA: ${{ steps.commit.outputs.sha }}
         run: |
-          if [ "$ACTION" = release ]; then
+          if [ "$REASON" = uninitialized ]; then
+            echo "### Nothing to release: the repository still has the template's name (run bin/init.php, commit and push)" \
+              >> "$GITHUB_STEP_SUMMARY"
+          elif [ "$ACTION" = release ]; then
             { echo "### $TAG ($LEVEL${BASE:+ after $BASE}) of $SHA"; echo; cat "$RUNNER_TEMP/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
           else
             echo "### Nothing to release: $SHA's package is the one of ${BASE:-no release}" >> "$GITHUB_STEP_SUMMARY"

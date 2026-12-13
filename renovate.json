@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "Development dependencies only (CI actions pinned to commits, Composer dev tools). Non-major updates merge themselves once CI passes; a major update waits for a person.",
+  "description": "Development dependencies only (CI actions pinned to commits, Composer dev tools). Non-major updates merge themselves once CI passes; a major update waits for a person. Only versions that run on the PHP of `constraints` are offered: it is the lowest PHP of composer.json, raise the two together (an open range like >=8.3 there would also hide packages that say ^8.0).",
   "extends": [
     "config:recommended",
     "helpers:pinGitHubActionDigests",
@@ -10,6 +10,10 @@
     "github-actions",
     "composer"
   ],
+  "constraintsFiltering": "strict",
+  "constraints": {
+    "php": "~8.3.0"
+  },
   "minimumReleaseAge": "14 days",
   "automerge": true,
   "platformAutomerge": true,
@@ -17,7 +21,7 @@
   "rebaseWhen": "conflicted",
   "packageRules": [
     {
-      "description": "The module API and its test kit (their released versions in the lock): raised by hand only, when the package needs a newer contract; a new release alone never raises them. The PHP floor too.",
+      "description": "The module API and its test kit are raised by hand, with the compatibility table: a new API release alone changes nothing here. The PHP floor too.",
       "matchManagers": [
         "composer"
       ],
@@ -25,6 +29,19 @@
         "php",
         "school-os/module-api",
         "school-os/module-testkit"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "The test kit requires guzzlehttp/psr7 ^2.7: a new major cannot be installed until the test kit takes it, and is raised by hand with it.",
+      "matchManagers": [
+        "composer"
+      ],
+      "matchDepNames": [
+        "guzzlehttp/psr7"
+      ],
+      "matchUpdateTypes": [
+        "major"
       ],
       "enabled": false
     },
