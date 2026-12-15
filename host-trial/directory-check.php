@@ -6,6 +6,8 @@
 declare(strict_types=1);
 require getcwd().'/bootstrap.php';
 
+use Digiszter\Core\Auth\Identity\AuthenticatedIdentity;
+use Digiszter\Core\Auth\Identity\EmailStatus;
 use Digiszter\Core\Database\Db;
 use Digiszter\Core\ModuleHost\IntegrationBindings;
 use Digiszter\Domain\ExternalDirectory\DirectoryResult;
@@ -55,6 +57,8 @@ $user = static function (string $address) use (&$state): ?array {
     return null;
 };
 $account = static fn (string $address): DirectoryAccount => new DirectoryAccount((string) ($user($address)['id'] ?? 'none'), $address);
+// a login of the directory's issuer with a confirmed address: the only kind the teacher group is asked about
+$login = static fn (string $email): AuthenticatedIdentity => new AuthenticatedIdentity('https://login.example.org', 'sub-'.strtolower($email), $email, EmailStatus::Verified, 'oidc');
 $gate = static fn (): ExternalDirectory => ExternalDirectory::fromConfig() ?? throw new RuntimeException('the directory is switched off');
 $show = static fn (DirectoryResult $r): string => trim($r->status.' '.$r->reason);
 
@@ -89,7 +93,7 @@ switch ($argv[1]) {
         break;
     case 'teachers':
         $teachers = DirectoryTeacherGroup::fromConfig();
-        $expect($teachers->isDirectMember('Teacher.One@example.org') && !$teachers->isDirectMember('teacher.two@example.org'), 'the teacher group\'s direct member only');
+        $expect($teachers->isDirectMember($login('Teacher.One@example.org')) && !$teachers->isDirectMember($login('teacher.two@example.org')), 'the teacher group\'s direct member only');
         $observe();
         $expect($writes === [] && $by(READER) === $api && count($api) >= 2, 'read with the read token: '.implode(' | ', $api));
         break;
@@ -161,11 +165,11 @@ switch ($argv[1]) {
         $expect(count($puts) === 1 && count((array) $after['passwordsSet']) === $before + 1, 'set once, never sent again: '.implode(' | ', $puts));
         break;
     case 'works':
-        $expect(DirectoryTeacherGroup::fromConfig()->isDirectMember('teacher.one@example.org'), 'the read binding works');
+        $expect(DirectoryTeacherGroup::fromConfig()->isDirectMember($login('teacher.one@example.org')), 'the read binding works');
         break;
     case 'unavailable':
         try {
-            DirectoryTeacherGroup::fromConfig()->isDirectMember('teacher.one@example.org');
+            DirectoryTeacherGroup::fromConfig()->isDirectMember($login('teacher.one@example.org'));
             $expect(false, 'a revoked key is refused');
         } catch (Throwable $e) {
             $observe();
