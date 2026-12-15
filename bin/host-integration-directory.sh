@@ -71,7 +71,7 @@ school:
   student_domain: students.example.org
   teacher_group: teachers@example.org
 integrations:
-  directory: {enabled: true, writable: $2, protected_accounts: [protected.robot@example.org], login_issuers: ['https://accounts.google.com']}
+  directory: {enabled: true, writable: $2, protected_accounts: [protected.robot@example.org], login_issuers: ['https://login.example.org']}
 modules:
   google_workspace:
     enabled: true

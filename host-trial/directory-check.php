@@ -57,8 +57,8 @@ $user = static function (string $address) use (&$state): ?array {
     return null;
 };
 $account = static fn (string $address): DirectoryAccount => new DirectoryAccount((string) ($user($address)['id'] ?? 'none'), $address);
-// a Google login with a confirmed address: the only kind the teacher group is asked about
-$login = static fn (string $email): AuthenticatedIdentity => new AuthenticatedIdentity('https://accounts.google.com', 'sub-'.strtolower($email), $email, EmailStatus::Verified, 'oidc');
+// a login of the directory's issuer with a confirmed address: the only kind the teacher group is asked about
+$login = static fn (string $email): AuthenticatedIdentity => new AuthenticatedIdentity('https://login.example.org', 'sub-'.strtolower($email), $email, EmailStatus::Verified, 'oidc');
 $gate = static fn (): ExternalDirectory => ExternalDirectory::fromConfig() ?? throw new RuntimeException('the directory is switched off');
 $show = static fn (DirectoryResult $r): string => trim($r->status.' '.$r->reason);
 
