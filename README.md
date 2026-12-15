@@ -182,14 +182,14 @@ not available (e.g. no pinned release with the module API `composer.json` requir
 bin/dev up && bin/host-integration.sh && bin/host-integration-directory.sh
 ```
 
-**Following School OS.** Every Monday, and by hand, `.github/workflows/school-os.yml` looks for a stable School OS release
-(`X.Y.Z`) newer than the pinned one in the image's registry, and moves the pin to it in a pull request of its own. It
-starts CI and the host trial on that pull request and merges it when both passed; otherwise the pull request waits for a
-person. The pin is a fast release (`X.Y.Z-fast.N`) while School OS has no stable one. By hand, in a pull request:
+**Following School OS.** Every Monday, and by hand, `.github/workflows/school-os.yml` looks for a School OS release of
+the pin's channel (fast: every release, `X.Y.Z-fast.N` or `X.Y.Z`) newer than the pinned one in the image's registry,
+and moves the pin to it in a pull request of its own. It starts CI and the host trial on that pull request and merges it
+when both passed; otherwise the pull request waits for a person. By hand, in a pull request:
 
 ```sh
-bin/host-pins.sh follow                  # the newest release of the pin's channel (stable), when it is newer
-bin/host-pins.sh follow --channel fast   # the fast releases too; dev/host.lock keeps the channel
+bin/host-pins.sh follow                  # the newest release of the pin's channel (fast), when it is newer
+bin/host-pins.sh follow --channel stable # the stable releases only; dev/host.lock keeps the channel
 bin/host-pins.sh pin <version>           # a given release
 SCHOOL_OS_DEV_IMAGE=<registry>/<owner>/school-os-dev bin/host-pins.sh follow   # another namespace of the image
 ```
