@@ -33,7 +33,7 @@ switch ($argv[1]) {
             'one token, for the acting account');
         $expect(array_filter($calls, static fn (string $c): bool => !str_starts_with($c, 'TOKEN') && $who($c) !== 'token(robot@example.org)') === [],
             'every API call with the host\'s token');
-        $expect(count($writes) === 3 && in_array("POST $path token(robot@example.org) 409", $writes, true) && in_array("PATCH $path/$a token(robot@example.org) 200", $writes, true)
+        $expect(count($writes) === 2 && in_array("PATCH $path/$a token(robot@example.org) 200", $writes, true)
             && in_array("POST $path token(robot@example.org) 200", $writes, true), 'the built-in writer\'s event taken over in one write, the new one created: '.implode(' | ', $writes));
         $expect(($events[$a]['summary'] ?? '') === 'Sample Guest – Sample meeting' && $private($a)['sos_key'] === 'porta|'.$first && $private($a)['digiszter'] === 'porta',
             'the built-in writer\'s event at its id: the booking\'s title, its key, its marker kept');

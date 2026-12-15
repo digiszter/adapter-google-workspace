@@ -97,8 +97,8 @@ switch ($argv[1] ?? '') {
         $p = $path(TEACHER);
         $expect(array_values(array_filter(trial_calls(), static fn (string $c): bool => str_starts_with($c, 'TOKEN'))) === ['TOKEN sub='.TEACHER],
             'one token, for the teacher');
-        $expect($writes() === ["POST $p token(".TEACHER.') 409', "PATCH $p/".$id($teacherKeys[0]).' token('.TEACHER.') 200',
-            "POST $p token(".TEACHER.') 409', "PATCH $p/".$id($teacherKeys[1]).' token('.TEACHER.') 200', "POST $p token(".TEACHER.') 200'],
+        $expect($writes() === ["PATCH $p/".$id($teacherKeys[0]).' token('.TEACHER.') 200',
+            "PATCH $p/".$id($teacherKeys[1]).' token('.TEACHER.') 200', "POST $p token(".TEACHER.') 200'],
             'the lesson and the substitution taken over at their ids, the duty created: '.implode(' | ', $writes()));
         $events = $live(trial_events(TEACHER));
         $expect(array_keys($events) === array_map($id, $teacherKeys), 'no second event: the built-in writer\'s ids, also for the keys not beginning with the owner');
@@ -121,7 +121,7 @@ switch ($argv[1] ?? '') {
         $single = $id('cimke|'.$s['single']);
         $group = $id('cimke-csoport|'.$s['group']);
         $invited = $id('cimke|'.$s['invited']);
-        $expect($writes() === ["POST $p $robot 409", "PATCH $p/$single $robot 200", "POST $p $robot 409", "PATCH $p/$group $robot 200", "POST $p $robot 200"],
+        $expect($writes() === ["PATCH $p/$single $robot 200", "PATCH $p/$group $robot 200", "POST $p $robot 200"],
             'the booking\'s and the group\'s built-in writer events taken over at their ids, the new one created: '.implode(' | ', $writes()));
         $events = $live(trial_events(LABEL_CALENDAR));
         ksort($events);
