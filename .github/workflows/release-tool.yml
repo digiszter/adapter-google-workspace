@@ -60,7 +60,7 @@ jobs:
           get() { sed -n "s/^$1=//p" "$RUNNER_TEMP/plan"; }
 
           echo '::group::what the merge would release'
-          plan; cat "$RUNNER_TEMP/notes.md"
+          plan; [ "$(get action)" != release ] || cat "$RUNNER_TEMP/notes.md"
           echo '::endgroup::'
           # taken as released, as its release would be: the tag on it (X.Y.Z, without a v), the release in the list
           version=$(get version)

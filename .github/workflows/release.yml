@@ -21,9 +21,6 @@ on:
     workflows: [CI]
     types: [completed]
     branches: [main]
-  # weekly: every run is billed at least a minute on a private repository, also one with nothing to release
-  schedule:
-    - cron: '23 4 * * 1'
   workflow_dispatch:
     inputs:
       raise:
@@ -37,7 +34,7 @@ permissions:
 
 jobs:
   release:
-    # CI of a push to this repository's main passed, or a fallback run
+    # CI of a push to this repository's main passed, or a run started by hand
     if: >-
       github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion == 'success'
       && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository)
@@ -69,7 +66,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       # main's newest commit whose CI passed on its push (whatever order the runs end in, the newest one is released);
-      # main's head itself when CI never ran on it (a fallback run): then ./ci.sh runs here
+      # main's head itself when CI never ran on it (a run started by hand): then ./ci.sh runs here
       - name: the commit
         id: commit
         run: |

@@ -197,7 +197,7 @@ SCHOOL_OS_DEV_IMAGE=<registry>/<owner>/school-os-dev bin/host-pins.sh follow   #
 **Releases.** `.github/workflows/release.yml` releases every change of the package content merged to `main`; the
 version follows the Conventional Commits since the last release (`type!:` breaks, `feat:` adds, anything else
 fixes). A release's tag and name are `X.Y.Z`, without a `v`; the earlier releases' `vX.Y.Z` tags stay and count as
-releases. Every run, also one with nothing to release and the weekly one, verifies the last published release. Preview:
+releases. Every run, also one with nothing to release, verifies the last published release. Preview:
 
 ```sh
 php bin/release.php plan --releases <(gh release list --json tagName,isDraft,isPrerelease)
