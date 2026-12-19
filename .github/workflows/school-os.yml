@@ -13,9 +13,7 @@
 name: School OS
 
 on:
-  # weekly: every run is billed at least a minute on a private repository, also one with no newer release; by hand sooner
-  schedule:
-    - cron: '41 5 * * 1'
+  # started by every School OS release (its module follow), or by hand
   workflow_dispatch:
 
 permissions:
