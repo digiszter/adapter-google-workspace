@@ -182,7 +182,7 @@ not available (e.g. no pinned release with the module API `composer.json` requir
 bin/dev up && bin/host-integration.sh && bin/host-integration-directory.sh
 ```
 
-**Following School OS.** Every Monday, and by hand, `.github/workflows/school-os.yml` looks for a School OS release of
+**Following School OS.** After every School OS release, and by hand, `.github/workflows/school-os.yml` looks for a School OS release of
 the pin's channel (fast: every release, `X.Y.Z-fast.N` or `X.Y.Z`) newer than the pinned one in the image's registry,
 and moves the pin to it in a pull request of its own. It starts CI and the host trial on that pull request and merges it
 when both passed; otherwise the pull request waits for a person. By hand, in a pull request:
