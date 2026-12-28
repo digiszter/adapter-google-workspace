@@ -1,3 +1,3 @@
-# School OS 0.1.0-fast.12: its development image, by digest. Channel: fast.
+# School OS 0.1.0-fast.13: its development image, by digest. Channel: fast.
 # Written by bin/host-pins.sh (follow, pin), never by hand; bin/dev pin REF is a local override that follow replaces.
-ghcr.io/digiszter/school-os-dev@sha256:49b1b48b1732c16ed4dce3e1c28cdd9faf70f64fd95331acd36751d9bc1a7650
+ghcr.io/digiszter/school-os-dev@sha256:5e556a090a95729f6ef71c44f69724fb05bdfb5ce5b5469d0ed26e7ab20ea677
